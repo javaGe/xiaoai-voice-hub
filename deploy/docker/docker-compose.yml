@@ -1,0 +1,17 @@
+services:
+  voice-hub:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: xiaoai-voice-hub:latest
+    container_name: xiaoai-voice-hub
+    restart: unless-stopped
+    env_file:
+      - ../../.env
+    environment:
+      - TZ=Asia/Shanghai
+    ports:
+      - "127.0.0.1:4399:4399"
+    volumes:
+      - ../../configs/config.yaml:/app/config.yaml:ro
+      - ../../data:/app/data

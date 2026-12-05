@@ -1,0 +1,19 @@
+[Unit]
+Description=XiaoAI Voice Hub (Dual-Mode AI Voice Gateway for XiaoAI Speakers)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/xiaoai-voice-hub
+EnvironmentFile=/opt/xiaoai-voice-hub/.env
+ExecStart=/opt/xiaoai-voice-hub/voice-hub -config /opt/xiaoai-voice-hub/config.yaml
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# 建议配合专用非 root 账号或开启基本文件系统隔离
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

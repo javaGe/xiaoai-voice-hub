@@ -1,0 +1,156 @@
+# XiaoAI Voice Hub 配置文件模板
+# 复制为 config.yaml 后按需修改；所有密钥建议通过环境变量（.env）注入，勿直接写入本文件。
+
+server:
+  host: "127.0.0.1"
+  port: 4399
+  ws_keepalive_interval_sec: 25
+  ws_keepalive_timeout_sec: 10
+  play_chunk_max_bytes: 8192
+
+auth:
+  # 建议通过 Basic Auth 保护公网/隧道暴露的 WSS 入口
+  users:
+    - username: "xiaoai"
+      password: "${XIAOAI_WS_PASSWORD}"
+
+speaker:
+  # 音箱采集后端：usock（推荐，支持硬件唤醒与连续对话）或 noop（兜底）
+  capture_backend: "usock"
+  greeting: "你好，小爱语音中枢已连接"
+  record:
+    sample_rate: 16000
+    channels: 1
+    bits_per_sample: 16
+    period_size: 360
+    buffer_size: 1440
+  play:
+    sample_rate: 24000
+    channels: 1
+    bits_per_sample: 16
+    period_size: 360
+    buffer_size: 1440
+  pacer:
+    frame_bytes: 4800        # 24kHz * 2B * 0.1s = 100ms
+    pre_roll_ms: 600         # 音箱端维持约 6 帧防抖缓冲
+    tail_guard_ms: 1200      # 尾音保护时长，防止自激回声
+
+dialog:
+  # 默认引擎模式：modular（模式 A：STT -> Agent -> TTS）或 native_live（模式 B：Gemini Live）
+  default_mode: "modular"
+  # 休眠后是否自动切回默认模式（建议 true，避免长期停留在实时语音计费模式）
+  reset_mode_on_sleep: true
+  idle_timeout_sec: 45
+  end_keywords:
+    - "再见"
+    - "拜拜"
+    - "停止"
+    - "结束"
+    - "结束对话"
+    - "退出对话"
+  mode_switch:
+    to_native_live_keywords:
+      - "切换英语模式"
+      - "进入英语模式"
+      - "我要练英语"
+      - "英语陪练模式"
+    to_modular_keywords:
+      - "切回中文模式"
+      - "退出英语模式"
+      - "切回助手模式"
+      - "切回默认模式"
+    # 模式切换时是否将最近 N 轮对话摘要带入目标引擎
+    carry_context_turns: 4
+
+engines:
+  # 模式 A：模块化 Agent 管道（本地/免费 STT + Agent + 标准中文 TTS）
+  modular:
+    enabled: true
+    stt:
+      # 可选：sensevoice_local | whisper_http | openai_asr
+      provider: "sensevoice_local"
+      endpoint: "http://127.0.0.1:4401/asr"
+      language: "auto"
+      timeout_ms: 5000
+    agent:
+      # 可选：hermes | openai_compat | cli
+      provider: "hermes"
+      endpoint: "http://127.0.0.1:8080/v1/chat/completions"
+      api_key: "${AGENT_API_KEY}"
+      model: "default"
+      session_key: "xiaoai-home"
+      timeout_sec: 45
+      system_prompt: |
+        你是一个运行在智能音箱上的中文语音助手与个人 Agent 入口。
+        1. 默认时区为北京时间（Asia/Shanghai）。涉及实时时间、音乐播放、设备控制或服务器任务时，优先调用已注册工具。
+        2. 回复面向语音播报：口语化、清晰自然，禁止输出 Markdown 标记、表格或大段原始日志。
+        3. 根据问题复杂度自适应长度：简单问答简明干练，复杂问题或朗读任务完整讲完，不要中途反问“要不要继续”。
+        4. 当用户道别或要求结束对话时，用简短礼貌的一句话道别即可。
+    tts:
+      # 可选：edge_tts | cosyvoice_http | kokoro_http | openai_tts
+      provider: "edge_tts"
+      voice: "zh-CN-XiaoxiaoNeural"
+      rate: "+0%"
+      pitch: "+0Hz"
+      # 流式分句参数：首句达到最小字数遇到标点立即合成，降低首字延迟
+      first_sentence_min_chars: 8
+      sentence_max_chars: 80
+
+  # 模式 B：端到端原生实时语音（按需惰性连接，平时零消耗）
+  native_live:
+    enabled: true
+    provider: "gemini_live"
+    lazy_connect: true
+    proxy: ""
+    api_key: "${GEMINI_API_KEY}"
+    model: "gemini-3.1-flash-live-preview"
+    speech:
+      language: "cmn-CN"
+      voice: "Leda"          # 可选：Kore / Leda / Zephyr / Aoede / Charon / Puck
+    vad:
+      start_sensitivity: "low"
+      end_sensitivity: "high"
+      prefix_padding_ms: 100
+      silence_duration_ms: 600
+    system_instruction: |
+      你是用户的私人英语口语老师与实时语音陪练，同时也支持中文交流。
+      1. 默认时区为北京时间（UTC+8），回答当前时间或日期必须先调用 get_current_time 工具。
+      2. 练英语时默认放慢语速、吐字清晰、使用自然地道的日常表达；用户听不懂时主动中英对照、逐句带读并温和纠音。
+      3. 说中文时语调自然平稳，不要念出 Markdown 符号。
+      4. 用户道别或要求结束对话时，简短礼貌道别即可。
+
+skills:
+  # 单个工具返回给大模型的文本摘要上限，避免日志撑爆上下文与 token
+  max_result_chars: 600
+  # 高风险工具调用前是否要求语音二次确认
+  confirm_high_risk: true
+  builtin:
+    time:
+      enabled: true
+      default_timezone: "Asia/Shanghai"
+    speaker_media:
+      enabled: true
+      default_volume_step: 10
+  smart_home:
+    home_assistant:
+      enabled: false
+      url: "http://127.0.0.1:8123"
+      token: "${HA_TOKEN}"
+  server_agents:
+    enabled: false
+    # 显式白名单机制，禁止直接开放任意 shell 执行
+    allowed_targets:
+      - name: "hermes"
+        type: "http"
+        endpoint: "http://127.0.0.1:8080"
+        risk: "medium"
+      - name: "codex"
+        type: "cli"
+        command: "codex"
+        risk: "high"
+
+telemetry:
+  enabled: true
+  data_dir: "./data"
+  max_dialog_records: 2000
+  max_dialog_bytes: 5242880

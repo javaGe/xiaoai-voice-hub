@@ -1,0 +1,34 @@
+# 已验证小爱音箱机型与固件支持矩阵
+devices:
+  - model: OH2P
+    marketing_name: "Xiaomi 智能音箱 Pro (OH2P)"
+    status: verified
+    recommended_firmware: "1.62.2"
+    original_ota_filename: "mico_all_616cd9d93_1.62.2.bin"
+    original_ota_md5: "bc81f5b40f3db5e9a9d5943616cd9d93"
+    disassembly_required: false
+    flash_interface: "底部凹槽 Type-C 口 (Amlogic USB Burn / U-Boot 握手)"
+    capture_backends:
+      - usock   # 推荐：硬件唤醒词接管 + 连续对话 + 静音零流量
+      - noop    # 兜底：持续直录
+    dual_partition:
+      active_patch_boot: "boot0"
+      active_patch_system: "system0"
+      fallback_stock_boot: "boot1"
+      fallback_stock_system: "system1"
+    notes:
+      - "切勿在米家 App 中升级固件，请保持 1.62.2"
+      - "macOS 刷机若双头 C-to-C 线无法识别，优先改用 USB-A 转 Type-C 数据线接扩展坞"
+      - "U-Boot 握手窗口小于 1 秒，请使用 flash-watch-macos.sh 高频轮询，且是拔插音箱电源线而非拔 Type-C 线"
+      - "server.txt 必须写 -capture-backend=usock（带等号），不可用空格分隔"
+
+  - model: LX06
+    marketing_name: "小爱音箱 Pro (LX06)"
+    status: community_supported
+    recommended_firmware: "refer-to-open-xiaoai"
+    disassembly_required: false
+    capture_backends:
+      - usock
+      - noop
+    notes:
+      - "服务端协议完全兼容；固件刷机步骤请参考上游 open-xiaoai 文档"

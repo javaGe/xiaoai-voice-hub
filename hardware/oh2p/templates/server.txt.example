@@ -1,0 +1,3 @@
+# 写入音箱路径: /data/open-xiaoai/server.txt
+# 重要：-capture-backend=usock 必须使用等号连接，不可写成空格分隔！
+-capture-backend=usock wss://voice.example.com?u=xiaoai&p=replace-with-strong-random-password

@@ -1,0 +1,7 @@
+# Caddy 反向代理示例（自动签发 HTTPS / WSS 证书）
+# 将 voice.example.com 替换为你自己的域名
+voice.example.com {
+    reverse_proxy 127.0.0.1:4399 {
+        flush_interval -1
+    }
+}

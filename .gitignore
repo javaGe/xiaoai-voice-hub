@@ -1,0 +1,64 @@
+# Binaries & build outputs
+/bin/
+/dist/
+/voice-hub
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local runtime configs & secrets (never commit real credentials)
+.env
+.env.*
+.envrc
+!.env.example
+!configs/env.example
+!hardware/oh2p/client-patch/.env.example
+.mi.json
+config.yaml
+config.yml
+configs/config.yaml
+configs/config.yml
+configs/*.local.yaml
+configs/*.local.yml
+*.local.yaml
+*.local.yml
+*.secret.yaml
+*.secret.yml
+secrets/
+credentials.json
+*service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+deploy/reverse-proxy/Caddyfile
+deploy/reverse-proxy/nginx.conf
+hardware/oh2p/templates/server.txt
+hardware/oh2p/templates/init.sh
+
+# Hardware firmware build & flash working artifacts (never commit ROMs or binaries)
+hardware/**/node_modules/
+hardware/**/assets/
+hardware/**/temp/
+hardware/**/macos/update
+hardware/**/macos/aml_image_v2_packer
+*.squashfs
+*.bin
+*.tar.gz
+
+# Local models, runtime state & logs
+/models/
+/data/
+/logs/
+*.log
+state.json
+dialogs.jsonl
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
