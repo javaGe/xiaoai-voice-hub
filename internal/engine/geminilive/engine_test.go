@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/config"
+	"github.com/javaGe/xiaoai-voice-hub/internal/config"
 )
 
 func TestResumeHandleLifecycleAndInterruptMute(t *testing.T) {

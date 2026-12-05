@@ -1,4 +1,4 @@
-module github.com/xiaoai-voice-hub/xiaoai-voice-hub
+module github.com/javaGe/xiaoai-voice-hub
 
 go 1.24.0
 

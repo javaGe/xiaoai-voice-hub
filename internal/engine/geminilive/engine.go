@@ -15,9 +15,9 @@ import (
 
 	"google.golang.org/genai"
 
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/config"
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/engine"
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/skills"
+	"github.com/javaGe/xiaoai-voice-hub/internal/config"
+	"github.com/javaGe/xiaoai-voice-hub/internal/engine"
+	"github.com/javaGe/xiaoai-voice-hub/internal/skills"
 )
 
 var errGoAwayReconnect = errors.New("gemini GoAway graceful reconnect")

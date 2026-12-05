@@ -7,7 +7,7 @@
 ## 1. 拉取代码并编译（Go 1.24+）
 
 ```bash
-git clone https://github.com/<your-org>/xiaoai-voice-hub.git
+git clone https://github.com/javaGe/xiaoai-voice-hub.git
 cd xiaoai-voice-hub
 
 # 运行全部单元测试（含竞态检测）

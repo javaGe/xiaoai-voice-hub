@@ -10,11 +10,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/audio"
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/config"
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/engine"
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/gateway"
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/telemetry"
+	"github.com/javaGe/xiaoai-voice-hub/internal/audio"
+	"github.com/javaGe/xiaoai-voice-hub/internal/config"
+	"github.com/javaGe/xiaoai-voice-hub/internal/engine"
+	"github.com/javaGe/xiaoai-voice-hub/internal/gateway"
+	"github.com/javaGe/xiaoai-voice-hub/internal/telemetry"
 )
 
 type SpeakerController interface {

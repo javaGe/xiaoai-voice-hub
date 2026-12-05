@@ -16,7 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/xiaoai-voice-hub/xiaoai-voice-hub/internal/config"
+	"github.com/javaGe/xiaoai-voice-hub/internal/config"
 )
 
 const (
