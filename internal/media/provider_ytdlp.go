@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,29 +21,46 @@ import (
 	"github.com/javaGe/xiaoai-voice-hub/internal/config"
 )
 
-var validYouTubeIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,16}$`)
+var (
+	validYouTubeIDRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{8,16}$`)
+	ebur128IntegratedRe = regexp.MustCompile(`I:\s*(-?\d+(?:\.\d+)?)\s*LUFS`)
+)
+
+const (
+	defaultTargetLUFS = -14.0
+	minLoudnessGainDB = -12.0
+	maxLoudnessGainDB = 14.0
+)
 
 type YtDlpProvider struct {
-	cfg         config.MediaYtDlpConfig
-	bitrateKbps int
-	maxFileMB   int
-	cache       *RollingCache
-	dlSem       chan struct{}
+	cfg               config.MediaYtDlpConfig
+	bitrateKbps       int
+	maxFileMB         int
+	normalizeLoudness bool
+	targetLUFS        float64
+	cache             *RollingCache
+	dlSem             chan struct{}
 }
 
 func NewYtDlpProvider(cfg config.MediaConfig, cache *RollingCache) *YtDlpProvider {
+	targetLUFS := cfg.TargetLUFS
+	if targetLUFS == 0 {
+		targetLUFS = defaultTargetLUFS
+	}
 	return &YtDlpProvider{
-		cfg:         cfg.YtDlp,
-		bitrateKbps: cfg.BitrateKbps,
-		maxFileMB:   cfg.MaxFileMB,
-		cache:       cache,
-		dlSem:       make(chan struct{}, 1),
+		cfg:               cfg.YtDlp,
+		bitrateKbps:       cfg.BitrateKbps,
+		maxFileMB:         cfg.MaxFileMB,
+		normalizeLoudness: cfg.NormalizeLoudness,
+		targetLUFS:        targetLUFS,
+		cache:             cache,
+		dlSem:             make(chan struct{}, 1),
 	}
 }
 
 func (p *YtDlpProvider) Name() string { return "ytdlp" }
 
-type ytdlpMetadata struct {
+type ytdlpEntry struct {
 	ID         string  `json:"id"`
 	Title      string  `json:"title"`
 	Artist     string  `json:"artist"`
@@ -50,17 +69,19 @@ type ytdlpMetadata struct {
 	Channel    string  `json:"channel"`
 	Duration   float64 `json:"duration"`
 	WebpageURL string  `json:"webpage_url"`
-	Entries    []struct {
-		ID         string  `json:"id"`
-		Title      string  `json:"title"`
-		Artist     string  `json:"artist"`
-		Track      string  `json:"track"`
-		Uploader   string  `json:"uploader"`
-		Channel    string  `json:"channel"`
-		Duration   float64 `json:"duration"`
-		WebpageURL string  `json:"webpage_url"`
-		URL        string  `json:"url"`
-	} `json:"entries"`
+	URL        string  `json:"url"`
+}
+
+type ytdlpMetadata struct {
+	ID         string       `json:"id"`
+	Title      string       `json:"title"`
+	Artist     string       `json:"artist"`
+	Track      string       `json:"track"`
+	Uploader   string       `json:"uploader"`
+	Channel    string       `json:"channel"`
+	Duration   float64      `json:"duration"`
+	WebpageURL string       `json:"webpage_url"`
+	Entries    []ytdlpEntry `json:"entries"`
 }
 
 func (p *YtDlpProvider) Resolve(ctx context.Context, query string) (*Track, error) {
@@ -74,7 +95,7 @@ func (p *YtDlpProvider) Resolve(ctx context.Context, query string) (*Track, erro
 
 	timeout := time.Duration(p.cfg.TimeoutSec) * time.Second
 	if timeout <= 0 {
-		timeout = 45 * time.Second
+		timeout = 60 * time.Second
 	}
 
 	if isAllowedDirectVideoURL(trimmed) {
@@ -86,7 +107,7 @@ func (p *YtDlpProvider) Resolve(ctx context.Context, query string) (*Track, erro
 		case strings.Contains(lowerURL, "soundcloud.com"):
 			sourceName = "soundcloud"
 		}
-		return p.resolveWithSpec(ctx, timeout, sourceName, trimmed, trimmed)
+		return p.resolveDirectURL(ctx, timeout, sourceName, trimmed)
 	}
 
 	sources := p.cfg.SearchSources
@@ -103,7 +124,7 @@ func (p *YtDlpProvider) Resolve(ctx context.Context, query string) (*Track, erro
 		if prefix == "" {
 			continue
 		}
-		track, err := p.resolveWithSpec(ctx, timeout, srcName, prefix+trimmed, trimmed)
+		track, err := p.resolveSearchSpec(ctx, timeout, srcName, prefix+trimmed, trimmed)
 		if err == nil {
 			return track, nil
 		}
@@ -115,77 +136,67 @@ func (p *YtDlpProvider) Resolve(ctx context.Context, query string) (*Track, erro
 	return nil, lastErr
 }
 
-func (p *YtDlpProvider) resolveWithSpec(
+func (p *YtDlpProvider) cacheKeyFor(sourceName, entryID string) string {
+	if p.normalizeLoudness {
+		return fmt.Sprintf("%s:%s:lufs%.1f", sourceName, entryID, p.effectiveTargetLUFS())
+	}
+	return sourceName + ":" + entryID
+}
+
+func (p *YtDlpProvider) effectiveTargetLUFS() float64 {
+	if p.targetLUFS == 0 {
+		return defaultTargetLUFS
+	}
+	return p.targetLUFS
+}
+
+func (p *YtDlpProvider) resolveDirectURL(
+	ctx context.Context,
+	timeout time.Duration,
+	sourceName string,
+	directURL string,
+) (*Track, error) {
+	if ytID := extractYouTubeVideoID(directURL); ytID != "" {
+		cacheKey := p.cacheKeyFor(sourceName, ytID)
+		finalPath := p.cache.PathForKey(cacheKey)
+		if info, err := os.Stat(finalPath); err == nil && info.Size() > 0 {
+			p.cache.Touch(finalPath)
+			title, artist, durationSec := ytID, "", 0
+			if meta, err := p.probeMetadata(ctx, timeout, directURL, false); err == nil {
+				_, title, artist, durationSec, _ = extractMetadataFields(meta, sourceName, directURL, directURL)
+			}
+			return &Track{
+				ID:          trackIDFromKey(cacheKey),
+				Title:       strings.TrimSpace(title),
+				Artist:      strings.TrimSpace(artist),
+				Query:       directURL,
+				Source:      sourceName,
+				SourceID:    ytID,
+				LocalPath:   finalPath,
+				DurationSec: durationSec,
+				FileSize:    info.Size(),
+				TempFile:    true,
+			}, nil
+		}
+	}
+
+	return p.downloadAndTranscode(ctx, timeout, sourceName, directURL, directURL, "", "", "", 0)
+}
+
+func (p *YtDlpProvider) resolveSearchSpec(
 	ctx context.Context,
 	timeout time.Duration,
 	sourceName string,
 	spec string,
 	originalQuery string,
 ) (*Track, error) {
-	metaCtx, cancelMeta := context.WithTimeout(ctx, timeout)
-	defer cancelMeta()
-
-	metaArgs := p.baseArgs()
-	metaArgs = append(metaArgs,
-		"--dump-single-json",
-		"--no-playlist",
-		"--skip-download",
-		"--no-warnings",
-		"--",
-		spec,
-	)
-	out, err := p.runCommand(metaCtx, metaArgs)
+	flat := sourceName == "youtube"
+	meta, err := p.probeMetadata(ctx, timeout, spec, flat)
 	if err != nil {
 		return nil, fmt.Errorf("probe metadata: %w", err)
 	}
 
-	var meta ytdlpMetadata
-	if err := json.Unmarshal(out, &meta); err != nil {
-		return nil, fmt.Errorf("parse ytdlp metadata: %w", err)
-	}
-
-	entryID := meta.ID
-	title := meta.Track
-	if title == "" {
-		title = meta.Title
-	}
-	artist := meta.Artist
-	if artist == "" {
-		artist = meta.Uploader
-	}
-	if artist == "" {
-		artist = meta.Channel
-	}
-	durationSec := int(meta.Duration + 0.5)
-	targetURL := meta.WebpageURL
-
-	if len(meta.Entries) > 0 {
-		first := meta.Entries[0]
-		if first.ID != "" {
-			entryID = first.ID
-		}
-		if first.Track != "" {
-			title = first.Track
-		} else if first.Title != "" {
-			title = first.Title
-		}
-		if first.Artist != "" {
-			artist = first.Artist
-		} else if first.Uploader != "" {
-			artist = first.Uploader
-		} else if first.Channel != "" {
-			artist = first.Channel
-		}
-		if first.Duration > 0 {
-			durationSec = int(first.Duration + 0.5)
-		}
-		if first.WebpageURL != "" {
-			targetURL = first.WebpageURL
-		} else if first.URL != "" && strings.HasPrefix(first.URL, "http") {
-			targetURL = first.URL
-		}
-	}
-
+	entryID, title, artist, durationSec, targetURL := extractMetadataFields(meta, sourceName, spec, originalQuery)
 	if entryID == "" {
 		sum := sha256.Sum256([]byte(sourceName + ":" + originalQuery))
 		entryID = hex.EncodeToString(sum[:10])
@@ -197,7 +208,7 @@ func (p *YtDlpProvider) resolveWithSpec(
 		title = originalQuery
 	}
 
-	cacheKey := sourceName + ":" + entryID
+	cacheKey := p.cacheKeyFor(sourceName, entryID)
 	finalPath := p.cache.PathForKey(cacheKey)
 	trackID := trackIDFromKey(cacheKey)
 
@@ -217,6 +228,49 @@ func (p *YtDlpProvider) resolveWithSpec(
 		}, nil
 	}
 
+	return p.downloadAndTranscode(ctx, timeout, sourceName, targetURL, originalQuery, entryID, title, artist, durationSec)
+}
+
+func (p *YtDlpProvider) probeMetadata(ctx context.Context, timeout time.Duration, spec string, flat bool) (*ytdlpMetadata, error) {
+	metaCtx, cancelMeta := context.WithTimeout(ctx, timeout)
+	defer cancelMeta()
+
+	metaArgs := p.baseArgs()
+	if flat {
+		metaArgs = append(metaArgs, "--flat-playlist")
+	} else {
+		metaArgs = append(metaArgs, "--no-playlist")
+	}
+	metaArgs = append(metaArgs,
+		"--dump-single-json",
+		"--skip-download",
+		"--no-warnings",
+		"--",
+		spec,
+	)
+	out, err := p.runCommand(metaCtx, metaArgs)
+	if err != nil {
+		return nil, err
+	}
+
+	var meta ytdlpMetadata
+	if err := json.Unmarshal(out, &meta); err != nil {
+		return nil, fmt.Errorf("parse ytdlp metadata: %w", err)
+	}
+	return &meta, nil
+}
+
+func (p *YtDlpProvider) downloadAndTranscode(
+	ctx context.Context,
+	timeout time.Duration,
+	sourceName string,
+	targetURL string,
+	originalQuery string,
+	entryID string,
+	title string,
+	artist string,
+	durationSec int,
+) (*Track, error) {
 	select {
 	case p.dlSem <- struct{}{}:
 		defer func() { <-p.dlSem }()
@@ -224,34 +278,38 @@ func (p *YtDlpProvider) resolveWithSpec(
 		return nil, ctx.Err()
 	}
 
-	if info, err := os.Stat(finalPath); err == nil && info.Size() > 0 {
-		p.cache.Touch(finalPath)
-		return &Track{
-			ID:          trackID,
-			Title:       strings.TrimSpace(title),
-			Artist:      strings.TrimSpace(artist),
-			Query:       originalQuery,
-			Source:      sourceName,
-			SourceID:    entryID,
-			LocalPath:   finalPath,
-			DurationSec: durationSec,
-			FileSize:    info.Size(),
-			TempFile:    true,
-		}, nil
+	if entryID != "" {
+		cacheKey := p.cacheKeyFor(sourceName, entryID)
+		finalPath := p.cache.PathForKey(cacheKey)
+		if info, err := os.Stat(finalPath); err == nil && info.Size() > 0 {
+			p.cache.Touch(finalPath)
+			return &Track{
+				ID:          trackIDFromKey(cacheKey),
+				Title:       strings.TrimSpace(title),
+				Artist:      strings.TrimSpace(artist),
+				Query:       originalQuery,
+				Source:      sourceName,
+				SourceID:    entryID,
+				LocalPath:   finalPath,
+				DurationSec: durationSec,
+				FileSize:    info.Size(),
+				TempFile:    true,
+			}, nil
+		}
 	}
 
 	dlCtx, cancelDL := context.WithTimeout(ctx, timeout)
 	defer cancelDL()
 
-	tmpBase := filepath.Join(p.cache.Dir(), fmt.Sprintf(".tmp-%s-%d", trackID, time.Now().UnixNano()))
+	tempKey := entryID
+	if tempKey == "" {
+		tempKey = trackIDFromKey(sourceName + ":" + targetURL)
+	}
+	tmpBase := filepath.Join(p.cache.Dir(), fmt.Sprintf(".tmp-%s-%d", tempKey, time.Now().UnixNano()))
 	tmpTemplate := tmpBase + ".%(ext)s"
-	tmpMP3 := tmpBase + ".mp3"
+	tmpOutMP3 := tmpBase + "-out.mp3"
 	defer cleanupTempPrefix(tmpBase)
 
-	bitrate := p.bitrateKbps
-	if bitrate <= 0 {
-		bitrate = 128
-	}
 	maxMB := p.maxFileMB
 	if maxMB <= 0 {
 		maxMB = 30
@@ -260,26 +318,64 @@ func (p *YtDlpProvider) resolveWithSpec(
 	dlArgs := p.baseArgs()
 	dlArgs = append(dlArgs,
 		"-f", "bestaudio/best",
-		"--extract-audio",
-		"--audio-format", "mp3",
-		"--audio-quality", fmt.Sprintf("%dK", bitrate),
 		"--max-filesize", fmt.Sprintf("%dM", maxMB),
 		"--no-playlist",
 		"--no-part",
+		"--no-progress",
 		"--no-warnings",
+		"--print-json",
 		"-o", tmpTemplate,
 		"--",
 		targetURL,
 	)
-	if _, err := p.runCommand(dlCtx, dlArgs); err != nil {
+	out, err := p.runCommand(dlCtx, dlArgs)
+	if err != nil {
 		return nil, fmt.Errorf("download audio: %w", err)
 	}
 
-	info, err := os.Stat(tmpMP3)
-	if err != nil || info.Size() == 0 {
-		return nil, fmt.Errorf("yt-dlp did not produce mp3 output")
+	if meta, err := parseLastJSONMetadata(out); err == nil && meta != nil {
+		mID, mTitle, mArtist, mDur, _ := extractMetadataFields(meta, sourceName, targetURL, originalQuery)
+		if entryID == "" && mID != "" {
+			entryID = mID
+		}
+		if mTitle != "" {
+			title = mTitle
+		}
+		if mArtist != "" {
+			artist = mArtist
+		}
+		if mDur > 0 {
+			durationSec = mDur
+		}
 	}
-	if err := os.Rename(tmpMP3, finalPath); err != nil {
+
+	if entryID == "" {
+		sum := sha256.Sum256([]byte(sourceName + ":" + originalQuery))
+		entryID = hex.EncodeToString(sum[:10])
+	}
+	if title == "" {
+		title = originalQuery
+	}
+
+	rawFile, err := findDownloadedAudioFile(tmpBase, tmpOutMP3)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := p.transcodeToMP3(dlCtx, rawFile, tmpOutMP3); err != nil {
+		return nil, err
+	}
+
+	info, err := os.Stat(tmpOutMP3)
+	if err != nil || info.Size() == 0 {
+		return nil, fmt.Errorf("ffmpeg did not produce mp3 output")
+	}
+
+	cacheKey := p.cacheKeyFor(sourceName, entryID)
+	finalPath := p.cache.PathForKey(cacheKey)
+	trackID := trackIDFromKey(cacheKey)
+
+	if err := os.Rename(tmpOutMP3, finalPath); err != nil {
 		return nil, fmt.Errorf("commit cached mp3: %w", err)
 	}
 	p.cache.EnforceLimit()
@@ -296,6 +392,310 @@ func (p *YtDlpProvider) resolveWithSpec(
 		FileSize:    info.Size(),
 		TempFile:    true,
 	}, nil
+}
+
+func (p *YtDlpProvider) transcodeToMP3(ctx context.Context, inputPath, outputPath string) error {
+	ffmpegBin := strings.TrimSpace(p.cfg.FFmpegBinary)
+	if ffmpegBin == "" {
+		ffmpegBin = "ffmpeg"
+	}
+	bitrate := p.bitrateKbps
+	if bitrate <= 0 {
+		bitrate = 128
+	}
+
+	var filterExpr string
+	if p.normalizeLoudness {
+		target := p.effectiveTargetLUFS()
+		measured, err := measureIntegratedLUFS(ctx, ffmpegBin, inputPath)
+		if err == nil {
+			gainDB := computeLoudnessGainDB(measured, target)
+			filterExpr = fmt.Sprintf("volume=%.2fdB,alimiter=limit=0.95:attack=5:release=50", gainDB)
+			log.Printf("🎚️ [Media] 响度均衡: %.1f LUFS → %.1f LUFS (gain=%+.2fdB)", measured, target, gainDB)
+		} else {
+			log.Printf("⚠️ [Media] 响度测量失败，降级为普通转码: %v", err)
+		}
+	}
+
+	args := []string{
+		"-y",
+		"-hide_banner",
+		"-loglevel", "error",
+		"-i", inputPath,
+		"-vn",
+	}
+	if filterExpr != "" {
+		args = append(args, "-af", filterExpr)
+	}
+	args = append(args,
+		"-ar", "44100",
+		"-ac", "2",
+		"-b:a", fmt.Sprintf("%dk", bitrate),
+		outputPath,
+	)
+
+	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 250 {
+			msg = msg[len(msg)-250:]
+		}
+		if msg != "" {
+			return fmt.Errorf("ffmpeg transcode: %w (%s)", err, msg)
+		}
+		return fmt.Errorf("ffmpeg transcode: %w", err)
+	}
+	return nil
+}
+
+func measureIntegratedLUFS(ctx context.Context, ffmpegBin, inputPath string) (float64, error) {
+	cmd := exec.CommandContext(ctx, ffmpegBin,
+		"-hide_banner",
+		"-nostats",
+		"-i", inputPath,
+		"-af", "ebur128=framelog=quiet",
+		"-f", "null",
+		"-",
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return 0, fmt.Errorf("ebur128 measure: %w", err)
+	}
+	return parseIntegratedLUFS(stderr.String())
+}
+
+func parseIntegratedLUFS(ffmpegOutput string) (float64, error) {
+	matches := ebur128IntegratedRe.FindAllStringSubmatch(ffmpegOutput, -1)
+	if len(matches) == 0 {
+		return 0, fmt.Errorf("no integrated LUFS summary found in ebur128 output")
+	}
+	last := matches[len(matches)-1]
+	val, err := strconv.ParseFloat(last[1], 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0, fmt.Errorf("invalid LUFS value %q", last[1])
+	}
+	if val <= -60.0 || val >= 0.0 {
+		return 0, fmt.Errorf("out-of-range LUFS value %.2f", val)
+	}
+	return val, nil
+}
+
+func computeLoudnessGainDB(measuredLUFS, targetLUFS float64) float64 {
+	if math.IsNaN(measuredLUFS) || math.IsInf(measuredLUFS, 0) || math.IsNaN(targetLUFS) || math.IsInf(targetLUFS, 0) {
+		return 0
+	}
+	gain := targetLUFS - measuredLUFS
+	if gain < minLoudnessGainDB {
+		return minLoudnessGainDB
+	}
+	if gain > maxLoudnessGainDB {
+		return maxLoudnessGainDB
+	}
+	return gain
+}
+
+func extractMetadataFields(meta *ytdlpMetadata, sourceName, spec, originalQuery string) (entryID, title, artist string, durationSec int, targetURL string) {
+	if meta == nil {
+		return "", originalQuery, "", 0, spec
+	}
+	entryID = meta.ID
+	title = meta.Track
+	if title == "" {
+		title = meta.Title
+	}
+	artist = meta.Artist
+	if artist == "" {
+		artist = meta.Uploader
+	}
+	if artist == "" {
+		artist = meta.Channel
+	}
+	durationSec = int(meta.Duration + 0.5)
+	targetURL = meta.WebpageURL
+
+	if len(meta.Entries) > 0 {
+		chosen := selectBestSearchEntry(meta.Entries, originalQuery)
+		if chosen.ID != "" {
+			entryID = chosen.ID
+		}
+		if chosen.Track != "" {
+			title = chosen.Track
+		} else if chosen.Title != "" {
+			title = chosen.Title
+		}
+		if chosen.Artist != "" {
+			artist = chosen.Artist
+		} else if chosen.Uploader != "" {
+			artist = chosen.Uploader
+		} else if chosen.Channel != "" {
+			artist = chosen.Channel
+		}
+		if chosen.Duration > 0 {
+			durationSec = int(chosen.Duration + 0.5)
+		}
+		switch {
+		case chosen.WebpageURL != "":
+			targetURL = chosen.WebpageURL
+		case chosen.URL != "" && strings.HasPrefix(chosen.URL, "http"):
+			targetURL = chosen.URL
+		case sourceName == "youtube" && validYouTubeIDRe.MatchString(chosen.ID):
+			targetURL = "https://www.youtube.com/watch?v=" + chosen.ID
+		}
+	}
+	return entryID, title, artist, durationSec, targetURL
+}
+
+func selectBestSearchEntry(entries []ytdlpEntry, query string) ytdlpEntry {
+	if len(entries) == 1 {
+		return entries[0]
+	}
+	lowerQuery := strings.ToLower(strings.TrimSpace(query))
+	wantsLong := containsAnySubstr(lowerQuery, []string{
+		"合集", "串烧", "完整专辑", "全集", "故事", "相声", "评书", "播客", "有声书", "小说",
+		"小时", "hour", "mix", "medley", "podcast", "audiobook", "full album", "playlist", "白噪音", "助眠",
+	})
+	tokens := strings.Fields(lowerQuery)
+
+	bestIdx := 0
+	bestScore := math.Inf(-1)
+	for idx, entry := range entries {
+		score := float64(len(entries)-idx) * 2.0
+		lowerTitle := strings.ToLower(entry.Title)
+		lowerChannel := strings.ToLower(entry.Channel)
+		if lowerChannel == "" {
+			lowerChannel = strings.ToLower(entry.Uploader)
+		}
+
+		if entry.Duration > 0 {
+			if entry.Duration < 45 {
+				score -= 50
+			} else if !wantsLong {
+				if entry.Duration > 1800 {
+					score -= 120
+				} else if entry.Duration > 720 {
+					score -= 60
+				} else if entry.Duration >= 90 && entry.Duration <= 480 {
+					score += 10
+				}
+			}
+		}
+
+		for _, kw := range []string{
+			"cover", "翻唱", "karaoke", "ktv", "伴奏", "纯伴奏", "instrumental", "消音",
+			"reaction", "教学", "吉他弹唱", "钢琴版", "piano cover", "8d", "slowed",
+			"reverb", "nightcore", "sped up", "dj版", "remix", "串烧", "合集",
+			"饭拍", "片段", "shorts", "演唱会", "concert",
+		} {
+			if strings.Contains(lowerTitle, kw) && !strings.Contains(lowerQuery, kw) {
+				score -= 35
+			}
+		}
+		if (strings.Contains(lowerTitle, " live") || strings.Contains(lowerTitle, "live ") || strings.Contains(lowerTitle, "现场")) &&
+			!strings.Contains(lowerQuery, "live") && !strings.Contains(lowerQuery, "现场") && !strings.Contains(lowerQuery, "演唱会") {
+			score -= 15
+		}
+
+		if strings.HasSuffix(lowerChannel, "- topic") {
+			score += 18
+		}
+		if strings.Contains(lowerTitle, "official audio") {
+			score += 16
+		} else if strings.Contains(lowerTitle, "official music video") || strings.Contains(lowerTitle, "official mv") || strings.Contains(lowerTitle, "官方") {
+			score += 12
+		}
+		if strings.Contains(lowerChannel, "vevo") || strings.Contains(lowerChannel, "official") {
+			score += 8
+		}
+
+		for _, tok := range tokens {
+			if len([]rune(tok)) >= 2 && (strings.Contains(lowerTitle, tok) || strings.Contains(lowerChannel, tok)) {
+				score += 5
+			}
+		}
+
+		if score > bestScore {
+			bestScore = score
+			bestIdx = idx
+		}
+	}
+	return entries[bestIdx]
+}
+
+func containsAnySubstr(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseLastJSONMetadata(raw []byte) (*ytdlpMetadata, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("empty metadata output")
+	}
+	var meta ytdlpMetadata
+	if err := json.Unmarshal(trimmed, &meta); err == nil {
+		return &meta, nil
+	}
+	lines := bytes.Split(trimmed, []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := bytes.TrimSpace(lines[i])
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		if err := json.Unmarshal(line, &meta); err == nil {
+			return &meta, nil
+		}
+	}
+	return nil, fmt.Errorf("no valid json object in ytdlp output")
+}
+
+func findDownloadedAudioFile(tmpBase, excludePath string) (string, error) {
+	matches, err := filepath.Glob(tmpBase + ".*")
+	if err != nil {
+		return "", fmt.Errorf("locate downloaded audio: %w", err)
+	}
+	cleanExclude := filepath.Clean(excludePath)
+	for _, match := range matches {
+		clean := filepath.Clean(match)
+		if clean == cleanExclude {
+			continue
+		}
+		lower := strings.ToLower(clean)
+		if strings.HasSuffix(lower, ".part") || strings.HasSuffix(lower, ".ytdl") || strings.HasSuffix(lower, ".json") {
+			continue
+		}
+		if info, err := os.Stat(clean); err == nil && !info.IsDir() && info.Size() > 0 {
+			return clean, nil
+		}
+	}
+	return "", fmt.Errorf("yt-dlp did not produce audio output")
+}
+
+func extractYouTubeVideoID(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch host {
+	case "youtu.be":
+		id := strings.Trim(parsed.Path, "/")
+		if validYouTubeIDRe.MatchString(id) {
+			return id
+		}
+	case "youtube.com", "www.youtube.com", "music.youtube.com":
+		id := parsed.Query().Get("v")
+		if validYouTubeIDRe.MatchString(id) {
+			return id
+		}
+	}
+	return ""
 }
 
 func (p *YtDlpProvider) Related(ctx context.Context, track *Track, limit int) ([]string, error) {
@@ -383,11 +783,11 @@ func (p *YtDlpProvider) runCommand(ctx context.Context, args []string) ([]byte, 
 func searchPrefixForSource(source string) (string, string) {
 	switch strings.ToLower(strings.TrimSpace(source)) {
 	case "youtube", "yt":
-		return "ytsearch1:", "youtube"
+		return "ytsearch5:", "youtube"
 	case "soundcloud", "sc":
-		return "scsearch1:", "soundcloud"
+		return "scsearch3:", "soundcloud"
 	case "bilibili", "bili":
-		return "bilisearch1:", "bilibili"
+		return "bilisearch3:", "bilibili"
 	default:
 		return "", ""
 	}
@@ -416,7 +816,7 @@ func trackIDFromKey(key string) string {
 }
 
 func cleanupTempPrefix(prefix string) {
-	matches, err := filepath.Glob(prefix + ".*")
+	matches, err := filepath.Glob(prefix + "*")
 	if err != nil {
 		return
 	}

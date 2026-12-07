@@ -266,8 +266,8 @@ func main() {
 		cfg.Speaker.Pacer.FrameBytes, cfg.Speaker.Pacer.PreRollMs, cfg.Speaker.Pacer.TailGuardMs)
 	log.Printf("   技能: 已注册 %d 个工具", len(skillReg.List()))
 	if mediaMgr != nil {
-		log.Printf("   媒体: 已启用 (本机控制=%s, 滚动缓存=%dMB, 播完即删=%v, 自动电台=%v)",
-			cfg.Media.ControlAddr, cfg.Media.CacheMaxMB, cfg.Media.DeleteAfterPlay, cfg.Media.AutoRadio)
+		log.Printf("   媒体: 已启用 (本机控制=%s, 滚动缓存=%dMB, 播完即删=%v, 自动电台=%v, 响度均衡=%v/%.1fLUFS)",
+			cfg.Media.ControlAddr, cfg.Media.CacheMaxMB, cfg.Media.DeleteAfterPlay, cfg.Media.AutoRadio, cfg.Media.NormalizeLoudness, cfg.Media.TargetLUFS)
 	}
 
 	wg.Wait()

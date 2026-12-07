@@ -60,6 +60,7 @@ type Coordinator struct {
 	pendingSwitchMode   engine.Mode
 	pendingResetSession bool
 	pendingMediaSleep   bool
+	pendingEndKeyword   string
 	recentTurns         []dialogTurn
 
 	RecChunks       atomic.Uint64
@@ -185,12 +186,15 @@ func (c *Coordinator) EngineCallbacks() engine.Callbacks {
 	}
 }
 
+const localFarewellReply = "好的，再见。"
+
 func (c *Coordinator) ResetForConnection() {
 	c.dialogGen.Add(1)
 	c.turnGen.Add(1)
 	if c.pacer != nil {
 		c.pacer.Reset()
 	}
+	c.clearPendingSwitch()
 	c.isAIThinking.Store(false)
 	c.isAISpeaking.Store(false)
 	c.dialogActive.Store(!c.usockActive)
@@ -263,6 +267,7 @@ func (c *Coordinator) OnWakeUp(source string) {
 	wasSpeaking := c.isAISpeaking.Swap(false)
 	wasThinking := c.isAIThinking.Swap(false)
 	wasBusy := wasSpeaking || wasThinking
+	c.consumePendingEndKeyword()
 	c.dialogActive.Store(true)
 	if c.media != nil {
 		c.media.OnVoiceWakeUp()
@@ -326,7 +331,10 @@ func (c *Coordinator) OnTurnStart() {
 
 func (c *Coordinator) OnTurnFinished(userText string) {
 	gen := c.turnGen.Load()
-	endKw, shouldEnd := MatchEndKeyword(userText, c.endKeywords)
+	endKw, shouldEnd := c.consumePendingEndKeyword()
+	if !shouldEnd {
+		endKw, shouldEnd = MatchEndKeyword(userText, c.endKeywords)
+	}
 	if !shouldEnd {
 		c.detectModeSwitchTranscript(userText)
 	}
@@ -344,15 +352,16 @@ func (c *Coordinator) OnTurnFinished(userText string) {
 func (c *Coordinator) OnTurnAborted(err error) {
 	gen := c.turnGen.Load()
 	wasSpeaking := c.isAISpeaking.Load()
+	endKw, shouldEnd := c.consumePendingEndKeyword()
 	c.isAIThinking.Store(false)
 	log.Printf("⚠️ AI 回答中途异常中断 (%v)，准备恢复麦克风防止锁死", err)
 	if c.pacer != nil && wasSpeaking {
 		c.pacer.FinishTurn(gen, func(_ audio.PacerStats) {
-			c.unlockMicAfterTurn(gen, false, "", true, true)
+			c.unlockMicAfterTurn(gen, shouldEnd, endKw, true, true)
 		})
 		return
 	}
-	go c.unlockMicAfterTurn(gen, false, "", true, wasSpeaking)
+	go c.unlockMicAfterTurn(gen, shouldEnd, endKw, true, wasSpeaking)
 }
 
 func (c *Coordinator) OnInterruptedByServer() {
@@ -542,6 +551,13 @@ func (c *Coordinator) TryInterceptCommand(userText string) (string, bool) {
 			return reply, true
 		}
 	}
+	if c.usockActive {
+		if kw, ok := MatchStandaloneEndCommand(userText, c.endKeywords); ok {
+			c.setPendingEndKeyword(kw)
+			log.Printf("👋 收到本地结束口令 (%q)，秒回道别后立即休眠", kw)
+			return localFarewellReply, true
+		}
+	}
 	return "", false
 }
 
@@ -598,7 +614,26 @@ func (c *Coordinator) clearPendingSwitch() {
 	c.switchMu.Lock()
 	c.pendingSwitchMode = ""
 	c.pendingResetSession = false
+	c.pendingMediaSleep = false
+	c.pendingEndKeyword = ""
 	c.switchMu.Unlock()
+}
+
+func (c *Coordinator) setPendingEndKeyword(kw string) {
+	c.switchMu.Lock()
+	c.pendingEndKeyword = kw
+	c.switchMu.Unlock()
+}
+
+func (c *Coordinator) consumePendingEndKeyword() (string, bool) {
+	c.switchMu.Lock()
+	defer c.switchMu.Unlock()
+	if c.pendingEndKeyword == "" {
+		return "", false
+	}
+	kw := c.pendingEndKeyword
+	c.pendingEndKeyword = ""
+	return kw, true
 }
 
 func (c *Coordinator) setPendingReset() {
@@ -743,6 +778,104 @@ func MatchEndKeyword(userText string, keywords []string) (string, bool) {
 			continue
 		}
 		if strings.Contains(" "+spacedUser+" ", " "+spacedKw+" ") {
+			return raw, true
+		}
+	}
+	return "", false
+}
+
+var (
+	standaloneEndCNPrefixes = []string{
+		"小爱同学", "不用了", "没事了", "可以了", "先这样", "就这样",
+		"小爱", "好的", "好了", "好吧", "行吧", "那就", "嗯嗯",
+		"好", "行", "嗯", "那", "先",
+	}
+	standaloneEndCNSuffixes = []string{
+		"吧", "了", "啦", "啊", "呀", "咯", "哦", "哈", "呐", "呗",
+	}
+	standaloneEndASCIIPrefixes = []string{
+		"okay ", "alright ", "please ", "well ", "hey ", "ok ",
+	}
+)
+
+func trimStandaloneEndCN(compact string) string {
+	trimmed := compact
+	for {
+		changed := false
+		for _, prefix := range standaloneEndCNPrefixes {
+			if strings.HasPrefix(trimmed, prefix) && len(trimmed) > len(prefix) {
+				trimmed = trimmed[len(prefix):]
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	for {
+		changed := false
+		for _, suffix := range standaloneEndCNSuffixes {
+			if strings.HasSuffix(trimmed, suffix) && len(trimmed) > len(suffix) {
+				trimmed = trimmed[:len(trimmed)-len(suffix)]
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return trimmed
+}
+
+func trimStandaloneEndASCII(spaced string) string {
+	trimmed := spaced
+	for {
+		changed := false
+		for _, prefix := range standaloneEndASCIIPrefixes {
+			if strings.HasPrefix(trimmed, prefix) {
+				trimmed = strings.TrimSpace(trimmed[len(prefix):])
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return trimmed
+}
+
+// MatchStandaloneEndCommand matches only short/standalone farewell utterances for zero-latency local sleep,
+// avoiding false interception of longer task commands such as "帮我停止刚才那个后台任务" or "停止播放".
+func MatchStandaloneEndCommand(userText string, keywords []string) (string, bool) {
+	if strings.TrimSpace(userText) == "" {
+		return "", false
+	}
+	compactUser := normalizeCompact(userText)
+	spacedUser := normalizeSpaced(userText)
+	if compactUser == "" && spacedUser == "" {
+		return "", false
+	}
+	trimmedCN := trimStandaloneEndCN(compactUser)
+	trimmedASCII := trimStandaloneEndASCII(spacedUser)
+
+	for _, kw := range keywords {
+		raw := strings.TrimSpace(kw)
+		if raw == "" {
+			continue
+		}
+		if !isASCIIString(raw) {
+			compactKw := normalizeCompact(raw)
+			if compactKw != "" && (compactUser == compactKw || trimmedCN == compactKw) {
+				return raw, true
+			}
+			continue
+		}
+
+		spacedKw := normalizeSpaced(raw)
+		if spacedKw != "" && (spacedUser == spacedKw || trimmedASCII == spacedKw) {
 			return raw, true
 		}
 	}

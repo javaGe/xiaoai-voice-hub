@@ -362,3 +362,71 @@ func TestCoordinatorMediaHooksAndDeferredSleep(t *testing.T) {
 		t.Fatalf("expected speaker to enter sleep so music plays cleanly")
 	}
 }
+
+func TestMatchStandaloneEndCommandAndLocalSleep(t *testing.T) {
+	kws := []string{"再见", "拜拜", "停止", "结束", "结束对话", "退出对话", "bye"}
+
+	shouldMatch := map[string]string{
+		"再见":         "再见",
+		"好的，再见！":     "再见",
+		"嗯，没事了，拜拜啦":  "拜拜",
+		"好了，停止吧":     "停止",
+		"小爱同学，退出对话吧": "退出对话",
+		"就这样结束吧":     "结束",
+		"ok bye!":    "bye",
+	}
+	for input, wantKw := range shouldMatch {
+		gotKw, ok := MatchStandaloneEndCommand(input, kws)
+		if !ok || gotKw != wantKw {
+			t.Fatalf("MatchStandaloneEndCommand(%q) = (%q, %v), want (%q, true)", input, gotKw, ok, wantKw)
+		}
+	}
+
+	shouldNotMatch := []string{
+		"帮我停止刚才那个后台任务",
+		"把飞书定时任务结束掉",
+		"停止播放",
+		"顺便查一下今天天气，再见",
+		"电影什么时候结束",
+		"stop the background job",
+	}
+	for _, input := range shouldNotMatch {
+		if gotKw, ok := MatchStandaloneEndCommand(input, kws); ok {
+			t.Fatalf("expected %q NOT matched as standalone end command, got %q", input, gotKw)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.Speaker.CaptureBackend = "usock"
+	cfg.Speaker.Pacer.TailGuardMs = 10
+	cfg.Dialog.EndKeywords = kws
+
+	eng := &fakeEngine{mode: engine.ModeModular}
+	router := engine.NewRouter(engine.ModeModular)
+	router.Register(eng)
+	pacer := audio.NewPacer(48000, 4800, 0, nil)
+	defer pacer.Close()
+	spk := &fakeSpeaker{}
+
+	coord := NewCoordinator(cfg, router, pacer, spk, nil)
+	coord.OnWakeUp("kws")
+
+	if _, handled := coord.TryInterceptCommand("帮我停止刚才那个后台任务"); handled {
+		t.Fatalf("expected long task stop command NOT intercepted locally")
+	}
+
+	reply, handled := coord.TryInterceptCommand("ok bye")
+	if !handled || reply != localFarewellReply {
+		t.Fatalf("expected standalone farewell intercepted, got handled=%v reply=%q", handled, reply)
+	}
+	coord.OnTurnStart()
+	coord.OnTurnFinished("ok bye")
+	time.Sleep(60 * time.Millisecond)
+
+	if coord.IsDialogActive() {
+		t.Fatalf("expected speaker to enter sleep after local farewell")
+	}
+	if spk.rearms.Load() != 1 {
+		t.Fatalf("expected ReArmRecordingForSleep called once, got %d", spk.rearms.Load())
+	}
+}

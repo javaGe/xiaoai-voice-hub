@@ -182,8 +182,12 @@ media:
   max_file_mb: 30
   # 统一转码为标准 MP3 码率（kbps），128k 兼顾音质与跨国隧道播放稳定性
   bitrate_kbps: 128
+  # EBU R128 响度归一化：统一不同歌曲之间的响度落差，并配防削波限幅器
+  normalize_loudness: true
+  # 目标响度（LUFS，建议 -14.0 ~ -16.0）
+  target_lufs: -14.0
   # 签名播放 URL 有效期（秒）
-  url_ttl_sec: 1800
+  url_ttl_sec: 7200
   # 队列剩余 <= 2 首时自动根据当前曲目补充相似电台曲目
   auto_radio: true
   # 播歌途中喊「小爱同学」时自动压低背景音，普通问答休眠后自动恢复

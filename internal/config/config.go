@@ -233,23 +233,25 @@ type MediaExternalHTTPConfig struct {
 }
 
 type MediaConfig struct {
-	Enabled         bool                    `yaml:"enabled"`
-	PublicBaseURL   string                  `yaml:"public_base_url"`
-	ControlAddr     string                  `yaml:"control_addr"`
-	ControlToken    string                  `yaml:"control_token"`
-	StreamSecret    string                  `yaml:"stream_secret"`
-	CacheDir        string                  `yaml:"cache_dir"`
-	CacheMaxMB      int                     `yaml:"cache_max_mb"`
-	DeleteAfterPlay bool                    `yaml:"delete_after_play"`
-	MaxFileMB       int                     `yaml:"max_file_mb"`
-	BitrateKbps     int                     `yaml:"bitrate_kbps"`
-	URLTTLSec       int                     `yaml:"url_ttl_sec"`
-	AutoRadio       bool                    `yaml:"auto_radio"`
-	DuckOnWake      bool                    `yaml:"duck_on_wake"`
-	DefaultVolStep  int                     `yaml:"default_volume_step"`
-	LocalDirs       []string                `yaml:"local_dirs"`
-	YtDlp           MediaYtDlpConfig        `yaml:"ytdlp"`
-	ExternalHTTP    MediaExternalHTTPConfig `yaml:"external_http"`
+	Enabled           bool                    `yaml:"enabled"`
+	PublicBaseURL     string                  `yaml:"public_base_url"`
+	ControlAddr       string                  `yaml:"control_addr"`
+	ControlToken      string                  `yaml:"control_token"`
+	StreamSecret      string                  `yaml:"stream_secret"`
+	CacheDir          string                  `yaml:"cache_dir"`
+	CacheMaxMB        int                     `yaml:"cache_max_mb"`
+	DeleteAfterPlay   bool                    `yaml:"delete_after_play"`
+	MaxFileMB         int                     `yaml:"max_file_mb"`
+	BitrateKbps       int                     `yaml:"bitrate_kbps"`
+	NormalizeLoudness bool                    `yaml:"normalize_loudness"`
+	TargetLUFS        float64                 `yaml:"target_lufs"`
+	URLTTLSec         int                     `yaml:"url_ttl_sec"`
+	AutoRadio         bool                    `yaml:"auto_radio"`
+	DuckOnWake        bool                    `yaml:"duck_on_wake"`
+	DefaultVolStep    int                     `yaml:"default_volume_step"`
+	LocalDirs         []string                `yaml:"local_dirs"`
+	YtDlp             MediaYtDlpConfig        `yaml:"ytdlp"`
+	ExternalHTTP      MediaExternalHTTPConfig `yaml:"external_http"`
 }
 
 type TelemetryConfig struct {
@@ -367,23 +369,25 @@ func Default() *Config {
 			},
 		},
 		Media: MediaConfig{
-			Enabled:         false,
-			ControlAddr:     "127.0.0.1:4398",
-			CacheDir:        "./data/media_cache",
-			CacheMaxMB:      64,
-			DeleteAfterPlay: true,
-			MaxFileMB:       30,
-			BitrateKbps:     128,
-			URLTTLSec:       1800,
-			AutoRadio:       true,
-			DuckOnWake:      true,
-			DefaultVolStep:  10,
+			Enabled:           false,
+			ControlAddr:       "127.0.0.1:4398",
+			CacheDir:          "./data/media_cache",
+			CacheMaxMB:        64,
+			DeleteAfterPlay:   true,
+			MaxFileMB:         30,
+			BitrateKbps:       128,
+			NormalizeLoudness: true,
+			TargetLUFS:        -14.0,
+			URLTTLSec:         7200,
+			AutoRadio:         true,
+			DuckOnWake:        true,
+			DefaultVolStep:    10,
 			YtDlp: MediaYtDlpConfig{
 				Enabled:       true,
 				Binary:        "yt-dlp",
 				FFmpegBinary:  "ffmpeg",
 				SearchSources: []string{"youtube", "soundcloud", "bilibili"},
-				TimeoutSec:    45,
+				TimeoutSec:    60,
 			},
 			ExternalHTTP: MediaExternalHTTPConfig{
 				Enabled:    false,
@@ -668,8 +672,17 @@ func (c *Config) normalizeMedia(lookup func(string) (string, bool)) error {
 	if m.BitrateKbps <= 0 {
 		m.BitrateKbps = 128
 	}
+	if m.TargetLUFS == 0 {
+		m.TargetLUFS = -14.0
+	}
+	if m.TargetLUFS < -24.0 {
+		m.TargetLUFS = -24.0
+	}
+	if m.TargetLUFS > -6.0 {
+		m.TargetLUFS = -6.0
+	}
 	if m.URLTTLSec <= 0 {
-		m.URLTTLSec = 1800
+		m.URLTTLSec = 7200
 	}
 	if m.DefaultVolStep <= 0 {
 		if c.Skills.Builtin.SpeakerMedia.DefaultVolumeStep > 0 {
@@ -688,7 +701,7 @@ func (c *Config) normalizeMedia(lookup func(string) (string, bool)) error {
 		m.YtDlp.SearchSources = []string{"youtube", "soundcloud", "bilibili"}
 	}
 	if m.YtDlp.TimeoutSec <= 0 {
-		m.YtDlp.TimeoutSec = 45
+		m.YtDlp.TimeoutSec = 60
 	}
 	if strings.TrimSpace(m.ExternalHTTP.BaseURL) == "" {
 		m.ExternalHTTP.BaseURL = "http://127.0.0.1:9527"

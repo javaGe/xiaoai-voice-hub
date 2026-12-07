@@ -94,12 +94,12 @@ func (c *SpeakerCommander) Resume(ctx context.Context) error {
 }
 
 func (c *SpeakerCommander) DuckStart(ctx context.Context) error {
-	_, err := c.run(ctx, `ubus -t 1 call mediaplayer player_wakeup '{"action":"start"}'`)
+	_, err := c.run(ctx, `ubus -t 2 call mediaplayer player_wakeup '{"action":"start"}'`)
 	return err
 }
 
 func (c *SpeakerCommander) DuckStop(ctx context.Context) error {
-	_, err := c.run(ctx, `ubus -t 1 call mediaplayer player_wakeup '{"action":"stop"}'`)
+	_, err := c.run(ctx, `ubus -t 2 call mediaplayer player_wakeup '{"action":"stop"}'`)
 	return err
 }
 
@@ -115,33 +115,66 @@ func (c *SpeakerCommander) SetVolume(ctx context.Context, volume int) error {
 	return err
 }
 
-func (c *SpeakerCommander) QueryPlayStatus(ctx context.Context) (string, error) {
+type SpeakerPlayStatus struct {
+	Status    string
+	Volume    int
+	HasVolume bool
+}
+
+func (c *SpeakerCommander) QuerySpeakerState(ctx context.Context) (SpeakerPlayStatus, error) {
 	out, err := c.run(ctx, `ubus -t 2 call mediaplayer player_get_play_status '{}'`)
+	if err != nil {
+		return SpeakerPlayStatus{Status: "unknown"}, err
+	}
+	return ParseSpeakerPlayStatus(out), nil
+}
+
+func (c *SpeakerCommander) QueryPlayStatus(ctx context.Context) (string, error) {
+	st, err := c.QuerySpeakerState(ctx)
 	if err != nil {
 		return "unknown", err
 	}
-	return ParsePlayStatusOutput(out), nil
+	return st.Status, nil
 }
 
 func ParsePlayStatusOutput(raw string) string {
+	return ParseSpeakerPlayStatus(raw).Status
+}
+
+func ParseSpeakerPlayStatus(raw string) SpeakerPlayStatus {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "unknown"
+		return SpeakerPlayStatus{Status: "unknown"}
 	}
+	result := SpeakerPlayStatus{Status: "unknown"}
 	var outer struct {
 		Info   string `json:"info"`
 		Status *int   `json:"status"`
+		Volume *int   `json:"volume"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &outer); err == nil {
+		if outer.Volume != nil && *outer.Volume >= 0 && *outer.Volume <= 100 {
+			result.Volume = *outer.Volume
+			result.HasVolume = true
+		}
 		if outer.Status != nil {
-			return statusIntToString(*outer.Status)
+			result.Status = statusIntToString(*outer.Status)
+			return result
 		}
 		if outer.Info != "" {
 			var inner struct {
 				Status *int `json:"status"`
+				Volume *int `json:"volume"`
 			}
-			if err := json.Unmarshal([]byte(outer.Info), &inner); err == nil && inner.Status != nil {
-				return statusIntToString(*inner.Status)
+			if err := json.Unmarshal([]byte(outer.Info), &inner); err == nil {
+				if inner.Volume != nil && *inner.Volume >= 0 && *inner.Volume <= 100 {
+					result.Volume = *inner.Volume
+					result.HasVolume = true
+				}
+				if inner.Status != nil {
+					result.Status = statusIntToString(*inner.Status)
+					return result
+				}
 			}
 		}
 	}
@@ -149,14 +182,13 @@ func ParsePlayStatusOutput(raw string) string {
 	lower := strings.ToLower(trimmed)
 	switch {
 	case strings.Contains(lower, `"status":1`), strings.Contains(lower, "playing"):
-		return "playing"
+		result.Status = "playing"
 	case strings.Contains(lower, `"status":2`), strings.Contains(lower, "paused"):
-		return "paused"
+		result.Status = "paused"
 	case strings.Contains(lower, `"status":0`), strings.Contains(lower, "idle"), strings.Contains(lower, "stopped"):
-		return "idle"
-	default:
-		return "unknown"
+		result.Status = "idle"
 	}
+	return result
 }
 
 func statusIntToString(code int) string {

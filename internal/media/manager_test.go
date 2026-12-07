@@ -453,3 +453,276 @@ func TestExternalHTTPProviderLxGoCompatible(t *testing.T) {
 		t.Fatalf("unexpected external track: %+v", tr)
 	}
 }
+
+type delayedFakeProvider struct {
+	*fakeProvider
+	delay time.Duration
+}
+
+func (p *delayedFakeProvider) Resolve(ctx context.Context, query string) (*Track, error) {
+	if p.delay > 0 {
+		select {
+		case <-time.After(p.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return p.fakeProvider.Resolve(ctx, query)
+}
+
+func TestManagerNoDoubleAdvanceOnSimultaneousWatchdogAndIdle(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+	cfg.AutoRadio = false
+
+	bridge := &fakeSpeakerBridge{statusOut: `{"info":"{\"status\":0}"}`}
+	cache := NewRollingCache(dir, 64, true)
+	prov := &delayedFakeProvider{
+		fakeProvider: &fakeProvider{cache: cache},
+		delay:        60 * time.Millisecond,
+	}
+	mgr := NewManager(cfg, bridge, prov)
+	mgr.idleGracePeriod = 0
+	mgr.cache = cache
+	defer mgr.Close()
+
+	if _, err := mgr.Play(context.Background(), PlayRequest{
+		Query:      "红豆",
+		SeedTracks: []string{"温柔", "盛夏的果实"},
+	}); err != nil {
+		t.Fatalf("Play failed: %v", err)
+	}
+	// Wait briefly for prefetch of "温柔" to start/complete, then fire BOTH watchdog and idle event concurrently.
+	time.Sleep(80 * time.Millisecond)
+
+	mgr.mu.Lock()
+	gen := mgr.playGen
+	mgr.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		mgr.handleWatchdogTick(gen, 0, 0)
+	}()
+	go func() {
+		defer wg.Done()
+		mgr.OnSpeakerPlayingEvent([]byte(`"idle"`))
+	}()
+	wg.Wait()
+
+	// Wait long enough for any stale second advanceNext download to complete.
+	time.Sleep(250 * time.Millisecond)
+
+	st := mgr.Status()
+	if st.Current == nil || st.Current.Title != "温柔" {
+		t.Fatalf("expected current track to remain 温柔 without being overwritten by 盛夏的果实, got %+v", st.Current)
+	}
+	if got := bridge.countMatching("player_play_url"); got != 2 {
+		t.Fatalf("expected exactly 2 PlayURL calls (红豆 + 温柔), got %d", got)
+	}
+}
+
+func TestManagerWatchdogNeverForceSkipsWhilePlayingOrDucked(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+	cfg.AutoRadio = false
+
+	bridge := &fakeSpeakerBridge{statusOut: `{"info":"{\"status\":1,\"volume\":42}"}`}
+	cache := NewRollingCache(dir, 64, true)
+	prov := &fakeProvider{cache: cache}
+	mgr := NewManager(cfg, bridge, prov)
+	mgr.cache = cache
+	mgr.watchdogRetryDelay = 15 * time.Millisecond
+	defer mgr.Close()
+
+	if _, err := mgr.Play(context.Background(), PlayRequest{
+		Query:      "七里香",
+		SeedTracks: []string{"稻香"},
+	}); err != nil {
+		t.Fatalf("Play failed: %v", err)
+	}
+
+	mgr.mu.Lock()
+	gen := mgr.playGen
+	mgr.mu.Unlock()
+
+	// Trigger watchdog even at high retry counts: while speaker reports playing, must NOT skip.
+	mgr.handleWatchdogTick(gen, 5, 0)
+	time.Sleep(60 * time.Millisecond)
+	if st := mgr.Status(); st.Current == nil || st.Current.Title != "七里香" {
+		t.Fatalf("expected 七里香 to keep playing when speaker reports status=1, got %+v", st.Current)
+	}
+
+	// When ducked, watchdog must not advance even if speaker status flips to idle.
+	mgr.OnVoiceWakeUp()
+	bridge.mu.Lock()
+	bridge.statusOut = `{"info":"{\"status\":0}"}`
+	bridge.mu.Unlock()
+	mgr.handleWatchdogTick(gen, 0, 0)
+	time.Sleep(40 * time.Millisecond)
+	if st := mgr.Status(); st.State != StateDucked || st.Current == nil || st.Current.Title != "七里香" {
+		t.Fatalf("expected track to remain ducked without advancing, got state=%s current=%+v", st.State, st.Current)
+	}
+}
+
+func TestManagerPlayNowClearsStaleAutoQueueAndEnqueueIdleNoDup(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+	cfg.AutoRadio = false
+
+	bridge := &fakeSpeakerBridge{}
+	cache := NewRollingCache(dir, 64, true)
+	prov := &fakeProvider{cache: cache}
+	mgr := NewManager(cfg, bridge, prov)
+	mgr.cache = cache
+	mgr.idleGracePeriod = 0
+	defer mgr.Close()
+
+	// Enqueue when idle should play immediately without leaving a duplicate in userQueue.
+	st, err := mgr.Play(context.Background(), PlayRequest{
+		Query:      "十年",
+		Mode:       "enqueue",
+		SeedTracks: []string{"旧推荐A", "旧推荐B"},
+	})
+	if err != nil {
+		t.Fatalf("Play enqueue idle: %v", err)
+	}
+	if st.UserQueueCount != 0 {
+		t.Fatalf("expected UserQueueCount=0 when enqueueing while idle, got %d", st.UserQueueCount)
+	}
+	if st.AutoQueueCount != 2 {
+		t.Fatalf("expected 2 seeds in autoQueue, got %d", st.AutoQueueCount)
+	}
+
+	// New play_now must discard stale autoQueue seeds and replace them with the new session's seeds.
+	st2, err := mgr.Play(context.Background(), PlayRequest{
+		Query:      "好久不见",
+		Mode:       "play_now",
+		SeedTracks: []string{"富士山下"},
+	})
+	if err != nil {
+		t.Fatalf("Play play_now: %v", err)
+	}
+	if st2.AutoQueueCount != 1 || len(st2.Upcoming) != 1 || !strings.Contains(st2.Upcoming[0], "富士山下") {
+		t.Fatalf("expected old autoQueue cleared and replaced with 富士山下, got upcoming=%v", st2.Upcoming)
+	}
+}
+
+func TestManagerAdjustVolumeSyncsRealSpeakerVolume(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+
+	bridge := &fakeSpeakerBridge{statusOut: `{"info":"{\"status\":1,\"volume\":35}"}`}
+	mgr := NewManager(cfg, bridge, &fakeProvider{cache: NewRollingCache(dir, 64, true)})
+	defer mgr.Close()
+
+	st, err := mgr.AdjustVolume(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("AdjustVolume: %v", err)
+	}
+	if st.Volume != 45 {
+		t.Fatalf("expected synced volume 35+10=45, got %d", st.Volume)
+	}
+}
+
+func TestManagerVoiceControlExtendedCommands(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+
+	bridge := &fakeSpeakerBridge{statusOut: `{"info":"{\"status\":1,\"volume\":40}"}`}
+	cache := NewRollingCache(dir, 64, true)
+	prov := &fakeProvider{cache: cache}
+	mgr := NewManager(cfg, bridge, prov)
+	mgr.cache = cache
+	defer mgr.Close()
+
+	// Bare "停止" should NOT intercept when idle
+	if _, _, handled := mgr.HandleVoiceControl(context.Background(), "停止。"); handled {
+		t.Fatalf("expected bare 停止 not to intercept when idle")
+	}
+
+	if _, err := mgr.Play(context.Background(), PlayRequest{
+		Query:      "夜曲",
+		SeedTracks: []string{"晴天"},
+	}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+
+	// "现在放的什么歌" should return current song locally with 0 tokens
+	reply, shouldSleep, handled := mgr.HandleVoiceControl(context.Background(), "现在放的什么歌？")
+	if !handled || !shouldSleep || !strings.Contains(reply, "夜曲") {
+		t.Fatalf("expected now-playing reply with 夜曲, got handled=%v sleep=%v reply=%q", handled, shouldSleep, reply)
+	}
+
+	// Chinese non-multiple-of-10 volume parsing
+	reply, _, handled = mgr.HandleVoiceControl(context.Background(), "把音量调到三十五")
+	if !handled || !strings.Contains(reply, "35") || mgr.Status().Volume != 35 {
+		t.Fatalf("expected volume 35, got handled=%v reply=%q vol=%d", handled, reply, mgr.Status().Volume)
+	}
+
+	// Natural "声音大点" syncs from speaker (40) + 10 = 50
+	reply, _, handled = mgr.HandleVoiceControl(context.Background(), "声音大点")
+	if !handled || !strings.Contains(reply, "50") || mgr.Status().Volume != 50 {
+		t.Fatalf("expected volume 50 after sync, got handled=%v reply=%q vol=%d", handled, reply, mgr.Status().Volume)
+	}
+
+	// Manual Next should skip even when in repeat_one mode
+	_, _ = mgr.SetPlayMode(ModeRepeatOne)
+	if _, err := mgr.Next(context.Background()); err != nil {
+		t.Fatalf("manual Next in repeat_one: %v", err)
+	}
+	if cur := mgr.Status().Current; cur == nil || cur.Title != "晴天" {
+		t.Fatalf("expected manual Next in repeat_one to advance to 晴天, got %+v", cur)
+	}
+
+	// Bare "停止。" MUST intercept when media is active
+	reply, shouldSleep, handled = mgr.HandleVoiceControl(context.Background(), "停止。")
+	if !handled || !shouldSleep || mgr.Status().State != StateIdle {
+		t.Fatalf("expected bare 停止 to stop active playback, got handled=%v sleep=%v state=%s reply=%q", handled, shouldSleep, mgr.Status().State, reply)
+	}
+}
+
+func TestRollingCacheCleanupOnStartup(t *testing.T) {
+	dir := t.TempDir()
+	tmpFile := filepath.Join(dir, ".tmp-abc-123.webm")
+	oldMP3 := filepath.Join(dir, "stale.mp3")
+	if err := os.WriteFile(tmpFile, []byte("part"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldMP3, []byte("mp3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// deleteAfterPlay=false removes only .tmp-*
+	cKeep := NewRollingCache(dir, 64, false)
+	cKeep.CleanupOnStartup()
+	if _, err := os.Stat(tmpFile); !os.IsNotExist(err) {
+		t.Fatalf("expected orphaned temp file to be removed")
+	}
+	if _, err := os.Stat(oldMP3); err != nil {
+		t.Fatalf("expected cached mp3 to remain when deleteAfterPlay=false")
+	}
+
+	// deleteAfterPlay=true removes stale mp3 as well
+	cClean := NewRollingCache(dir, 64, true)
+	cClean.CleanupOnStartup()
+	if _, err := os.Stat(oldMP3); !os.IsNotExist(err) {
+		t.Fatalf("expected stale mp3 to be cleaned on startup when deleteAfterPlay=true")
+	}
+}

@@ -299,3 +299,59 @@ func TestModularEngineWaitFeedbackAndSpokenTimeoutFallback(t *testing.T) {
 		t.Fatal("timed out waiting for spoken timeout fallback")
 	}
 }
+
+func TestModularEngineLocalFarewellUsesPrewarmedCacheWithoutAgent(t *testing.T) {
+	cfg := config.Default().Engines.Modular
+	st := &fakeSTT{text: "再见"}
+	ag := &fakeAgent{deltas: []string{"不应该被调用"}}
+	tt := &fakeTTS{}
+
+	eng := NewEngine(cfg, st, ag, tt)
+	eng.PrewarmFeedback(context.Background())
+
+	tt.mu.Lock()
+	prewarmCalls := len(tt.sentences)
+	tt.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	doneCh := make(chan string, 1)
+	go func() {
+		_ = eng.Start(ctx, engine.Callbacks{
+			TryInterceptCommand: func(userText string) (string, bool) {
+				if userText == "再见" {
+					return phraseFarewell, true
+				}
+				return "", false
+			},
+			OnTurnFinished: func(_ string, aiText string, _ int64, _ int64) {
+				doneCh <- aiText
+			},
+		})
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	_ = eng.Activate(ctx, "test", "")
+	_ = eng.PushAudio(loudPCM16k(400))
+	_ = eng.EndOfSpeech()
+
+	select {
+	case got := <-doneCh:
+		if got != phraseFarewell {
+			t.Fatalf("unexpected farewell reply: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for local farewell reply")
+	}
+
+	if ag.called.Load() != 0 {
+		t.Fatalf("expected agent NOT called for local farewell, got %d", ag.called.Load())
+	}
+	tt.mu.Lock()
+	afterCalls := len(tt.sentences)
+	tt.mu.Unlock()
+	if afterCalls != prewarmCalls {
+		t.Fatalf("expected prewarmed TTS cache hit with zero extra synth calls, before=%d after=%d", prewarmCalls, afterCalls)
+	}
+}

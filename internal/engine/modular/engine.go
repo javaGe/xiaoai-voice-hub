@@ -36,6 +36,7 @@ const (
 	phraseLongProgress = "任务稍微复杂一点，正在执行中。"
 	phraseTimeoutErr   = "抱歉，刚才处理超时了，任务可能还在后台执行，你可以稍后看下 Telegram，或者再说一次。"
 	phraseGeneralErr   = "抱歉，刚才处理时出了点小问题，请再试一次。"
+	phraseFarewell     = "好的，再见。"
 )
 
 type Engine struct {
@@ -100,6 +101,7 @@ func (e *Engine) PrewarmFeedback(ctx context.Context) {
 		phraseLongProgress,
 		phraseTimeoutErr,
 		phraseGeneralErr,
+		phraseFarewell,
 	}
 	warmCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -783,7 +785,7 @@ func (e *Engine) speakSingleReply(
 		totalPCMBytes int64
 		firstAudioAt  time.Time
 	)
-	err := e.synthesizer.Synthesize(ctx, reply, func(pcm24k []byte) {
+	emitChunk := func(pcm24k []byte) {
 		if len(pcm24k) == 0 || ctx.Err() != nil || !e.isCurrentTurn(gen) {
 			return
 		}
@@ -798,7 +800,24 @@ func (e *Engine) speakSingleReply(
 		if cb.OnAudio24k != nil {
 			cb.OnAudio24k(pcm24k)
 		}
-	})
+	}
+
+	var err error
+	if cached, ok := e.getCachedPCM(reply); ok && len(cached) > 0 {
+		emitChunk(cached)
+	} else {
+		var cacheBuf []byte
+		shouldCache := len([]rune(reply)) <= 24
+		err = e.synthesizer.Synthesize(ctx, reply, func(pcm24k []byte) {
+			if shouldCache {
+				cacheBuf = append(cacheBuf, pcm24k...)
+			}
+			emitChunk(pcm24k)
+		})
+		if err == nil && shouldCache && len(cacheBuf) > 0 {
+			e.setCachedPCM(reply, cacheBuf)
+		}
+	}
 	if ctx.Err() != nil || !e.isCurrentTurn(gen) {
 		return
 	}

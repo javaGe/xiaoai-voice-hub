@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	defaultVolume         = 50
-	maxHistoryEntries     = 50
-	maxConsecutiveSkips   = 3
-	radioReplenishTrigger = 2
+	defaultVolume             = 50
+	maxHistoryEntries         = 50
+	maxConsecutiveSkips       = 3
+	radioReplenishTrigger     = 2
+	maxWatchdogPlayingRetries = 60
+	maxWatchdogErrRetries     = 3
 )
 
 type queueItem struct {
@@ -42,10 +44,11 @@ type Manager struct {
 	commander *SpeakerCommander
 	providers []Provider
 
-	idleGracePeriod  time.Duration
-	watchdogExtra    time.Duration
-	nowFunc          func() time.Time
-	dialogActiveFunc func() bool
+	idleGracePeriod    time.Duration
+	watchdogExtra      time.Duration
+	watchdogRetryDelay time.Duration
+	nowFunc            func() time.Time
+	dialogActiveFunc   func() bool
 
 	mu               sync.Mutex
 	runCtx           context.Context
@@ -56,6 +59,9 @@ type Manager struct {
 	current          *Track
 	playGen          uint64
 	playStartedAt    time.Time
+	lastPlayKickAt   time.Time
+	pausedAt         time.Time
+	pausedAccum      time.Duration
 	userQueue        []*queueItem
 	autoQueue        []*queueItem
 	history          []*Track
@@ -76,6 +82,7 @@ func NewManager(
 	providers ...Provider,
 ) *Manager {
 	cache := NewRollingCache(cfg.CacheDir, cfg.CacheMaxMB, cfg.DeleteAfterPlay)
+	cache.CleanupOnStartup()
 	signer := NewStreamSigner(cfg.StreamSecret)
 	if len(providers) == 0 {
 		if len(cfg.LocalDirs) > 0 {
@@ -91,22 +98,23 @@ func NewManager(
 
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{
-		cfg:             cfg,
-		cache:           cache,
-		signer:          signer,
-		commander:       NewSpeakerCommander(bridge),
-		providers:       providers,
-		idleGracePeriod: 3 * time.Second,
-		watchdogExtra:   4 * time.Second,
-		nowFunc:         time.Now,
-		runCtx:          ctx,
-		cancelRun:       cancel,
-		state:           StateIdle,
-		playMode:        ModeSequence,
-		volume:          defaultVolume,
-		recentQueries:   make(map[string]struct{}),
-		trackFiles:      make(map[string]string),
-		updatedAt:       time.Now(),
+		cfg:                cfg,
+		cache:              cache,
+		signer:             signer,
+		commander:          NewSpeakerCommander(bridge),
+		providers:          providers,
+		idleGracePeriod:    6 * time.Second,
+		watchdogExtra:      15 * time.Second,
+		watchdogRetryDelay: 10 * time.Second,
+		nowFunc:            time.Now,
+		runCtx:             ctx,
+		cancelRun:          cancel,
+		state:              StateIdle,
+		playMode:           ModeSequence,
+		volume:             defaultVolume,
+		recentQueries:      make(map[string]struct{}),
+		trackFiles:         make(map[string]string),
+		updatedAt:          time.Now(),
 	}
 }
 
@@ -202,20 +210,34 @@ func (m *Manager) Play(ctx context.Context, req PlayRequest) (StatusSnapshot, er
 
 	m.mu.Lock()
 	m.actedInVoiceTurn = true
-	m.appendSeedsLocked(req.SeedTracks)
+	var staleAuto []*Track
+	if mode == "play_now" {
+		staleAuto = m.clearAutoQueueLocked()
+		if m.state == StateIdle {
+			m.recentQueries = make(map[string]struct{})
+		}
+	}
+	if mode != "enqueue" {
+		m.appendSeedsLocked(req.SeedTracks)
+	}
 	dialogActive := m.dialogActiveFunc != nil && m.dialogActiveFunc()
 	shouldDefer := req.Defer || (dialogActive && mode == "play_now")
 	m.mu.Unlock()
 
+	m.releasePrefetchedTracks(staleAuto)
+
 	switch mode {
 	case "enqueue":
 		m.mu.Lock()
-		m.userQueue = append(m.userQueue, &queueItem{Query: query})
 		isIdle := m.state == StateIdle && m.deferred == nil
-		m.updatedAt = m.nowFunc()
+		if !isIdle {
+			m.appendSeedsLocked(req.SeedTracks)
+			m.userQueue = append(m.userQueue, &queueItem{Query: query})
+			m.updatedAt = m.nowFunc()
+		}
 		m.mu.Unlock()
 		if isIdle {
-			return m.Play(ctx, PlayRequest{Query: query, Mode: "play_now", Defer: req.Defer})
+			return m.Play(ctx, PlayRequest{Query: query, Mode: "play_now", SeedTracks: req.SeedTracks, Defer: req.Defer})
 		}
 		m.schedulePrefetch()
 		return m.Status(), nil
@@ -233,12 +255,33 @@ func (m *Manager) Play(ctx context.Context, req PlayRequest) (StatusSnapshot, er
 			m.startDeferredResolve(query)
 			return m.Status(), nil
 		}
+		m.mu.Lock()
+		prevState := m.state
+		m.playGen++
+		gen := m.playGen
+		m.deferred = nil
+		m.deferredAction = nil
+		m.state = StateLoading
+		m.stopWatchdogLocked()
+		m.lastPlayKickAt = m.nowFunc()
+		m.updatedAt = m.lastPlayKickAt
+		m.mu.Unlock()
+
 		track, err := m.resolveTrack(ctx, query)
 		if err != nil {
+			m.mu.Lock()
+			if m.playGen == gen && m.state == StateLoading {
+				if m.current != nil && prevState != StateLoading {
+					m.state = prevState
+				} else {
+					m.state = StateIdle
+				}
+			}
+			m.mu.Unlock()
 			m.setLastError(err)
 			return m.Status(), err
 		}
-		if err := m.playResolvedTrack(ctx, track, true); err != nil {
+		if err := m.playResolvedTrackWithGen(ctx, track, gen, false); err != nil {
 			m.setLastError(err)
 			return m.Status(), err
 		}
@@ -272,9 +315,11 @@ func (m *Manager) startDeferredResolve(query string) {
 	m.mu.Lock()
 	m.playGen++
 	gen := m.playGen
+	m.stopWatchdogLocked()
 	m.state = StateLoading
+	m.lastPlayKickAt = m.nowFunc()
 	m.lastErr = ""
-	m.updatedAt = m.nowFunc()
+	m.updatedAt = m.lastPlayKickAt
 	job := &deferredJob{
 		gen:  gen,
 		done: make(chan struct{}),
@@ -350,7 +395,7 @@ func (m *Manager) ConsumeDeferredPlayback() bool {
 			return
 		}
 		// Release temporary protection from startDeferredResolve after playResolvedTrack takes ownership.
-		playErr := m.playResolvedTrack(parentCtx, tr, false)
+		playErr := m.playResolvedTrackWithGen(parentCtx, tr, job.gen, false)
 		if tr.LocalPath != "" {
 			m.cache.Unprotect(tr.LocalPath)
 		}
@@ -368,10 +413,14 @@ func (m *Manager) Pause(ctx context.Context) (StatusSnapshot, error) {
 	m.deferred = nil
 	m.deferredAction = nil
 	m.stopWatchdogLocked()
+	now := m.nowFunc()
 	if m.state == StatePlaying || m.state == StateDucked || m.state == StateLoading {
+		if m.pausedAt.IsZero() {
+			m.pausedAt = now
+		}
 		m.state = StatePaused
 	}
-	m.updatedAt = m.nowFunc()
+	m.updatedAt = now
 	m.mu.Unlock()
 
 	if err := m.commander.Pause(ctx); err != nil {
@@ -386,11 +435,17 @@ func (m *Manager) Resume(ctx context.Context) (StatusSnapshot, error) {
 	m.actedInVoiceTurn = true
 	cur := m.current
 	prevState := m.state
+	now := m.nowFunc()
 	if cur != nil && (prevState == StatePaused || prevState == StateDucked) {
+		if !m.pausedAt.IsZero() {
+			m.pausedAccum += now.Sub(m.pausedAt)
+			m.pausedAt = time.Time{}
+		}
 		m.state = StatePlaying
-		m.playStartedAt = m.nowFunc()
+		m.lastPlayKickAt = now
+		m.armWatchdogRemainingLocked(m.playGen, cur.DurationSec)
 	}
-	m.updatedAt = m.nowFunc()
+	m.updatedAt = now
 	m.mu.Unlock()
 
 	if cur == nil {
@@ -419,10 +474,16 @@ func (m *Manager) Stop(ctx context.Context) (StatusSnapshot, error) {
 	prev := m.current
 	m.current = nil
 	m.state = StateIdle
+	m.pausedAt = time.Time{}
+	m.pausedAccum = 0
+	staleAuto := m.clearAutoQueueLocked()
+	staleUser := m.clearUserQueueLocked()
 	m.updatedAt = m.nowFunc()
 	m.mu.Unlock()
 
 	m.releaseTrackFile(prev, true)
+	m.releasePrefetchedTracks(staleAuto)
+	m.releasePrefetchedTracks(staleUser)
 	if err := m.commander.Pause(ctx); err != nil {
 		m.setLastError(err)
 		return m.Status(), err
@@ -436,9 +497,35 @@ func (m *Manager) Next(ctx context.Context) (StatusSnapshot, error) {
 	m.playGen++
 	gen := m.playGen
 	m.deferred = nil
+	m.deferredAction = nil
+	m.stopWatchdogLocked()
 	m.mu.Unlock()
 
-	if err := m.advanceNext(ctx, gen, 0); err != nil {
+	if err := m.advanceNext(ctx, gen, 0, true); err != nil {
+		m.setLastError(err)
+		return m.Status(), err
+	}
+	return m.Status(), nil
+}
+
+func (m *Manager) ReplayCurrent(ctx context.Context) (StatusSnapshot, error) {
+	m.mu.Lock()
+	m.actedInVoiceTurn = true
+	m.deferred = nil
+	m.deferredAction = nil
+	if m.current == nil {
+		m.mu.Unlock()
+		return m.Status(), fmt.Errorf("no current track to replay")
+	}
+	replay := *m.current
+	m.playGen++
+	gen := m.playGen
+	m.state = StateLoading
+	m.stopWatchdogLocked()
+	m.lastPlayKickAt = m.nowFunc()
+	m.mu.Unlock()
+
+	if err := m.playResolvedTrackWithGen(ctx, &replay, gen, false); err != nil {
 		m.setLastError(err)
 		return m.Status(), err
 	}
@@ -449,17 +536,23 @@ func (m *Manager) Prev(ctx context.Context) (StatusSnapshot, error) {
 	m.mu.Lock()
 	m.actedInVoiceTurn = true
 	m.deferred = nil
+	m.deferredAction = nil
 	if len(m.history) < 2 {
 		m.mu.Unlock()
 		return m.Status(), fmt.Errorf("no previous track in history")
 	}
 	prevTrack := m.history[len(m.history)-2]
 	m.history = m.history[:len(m.history)-1]
+	m.playGen++
+	gen := m.playGen
+	m.state = StateLoading
+	m.stopWatchdogLocked()
+	m.lastPlayKickAt = m.nowFunc()
 	m.mu.Unlock()
 
 	if prevTrack.LocalPath != "" {
 		if info, err := os.Stat(prevTrack.LocalPath); err == nil && info.Size() > 0 {
-			if err := m.playResolvedTrack(ctx, prevTrack, true); err != nil {
+			if err := m.playResolvedTrackWithGen(ctx, prevTrack, gen, false); err != nil {
 				return m.Status(), err
 			}
 			return m.Status(), nil
@@ -470,7 +563,7 @@ func (m *Manager) Prev(ctx context.Context) (StatusSnapshot, error) {
 		m.setLastError(err)
 		return m.Status(), err
 	}
-	if err := m.playResolvedTrack(ctx, resolved, true); err != nil {
+	if err := m.playResolvedTrackWithGen(ctx, resolved, gen, false); err != nil {
 		m.setLastError(err)
 		return m.Status(), err
 	}
@@ -496,7 +589,14 @@ func (m *Manager) SetVolume(ctx context.Context, volume int) (StatusSnapshot, er
 }
 
 func (m *Manager) AdjustVolume(ctx context.Context, delta int) (StatusSnapshot, error) {
+	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	st, err := m.commander.QuerySpeakerState(syncCtx)
+	cancel()
+
 	m.mu.Lock()
+	if err == nil && st.HasVolume {
+		m.volume = st.Volume
+	}
 	target := m.volume + delta
 	m.mu.Unlock()
 	return m.SetVolume(ctx, target)
@@ -524,15 +624,18 @@ func (m *Manager) OnVoiceWakeUp() {
 	m.actedInVoiceTurn = false
 	shouldDuck := m.state == StatePlaying
 	if shouldDuck {
+		now := m.nowFunc()
 		m.state = StateDucked
-		m.updatedAt = m.nowFunc()
+		m.pausedAt = now
+		m.stopWatchdogLocked()
+		m.updatedAt = now
 	}
 	parentCtx := m.runCtx
 	m.mu.Unlock()
 
 	if shouldDuck {
 		go func() {
-			ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+			ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 			defer cancel()
 			if err := m.commander.DuckStart(ctx); err != nil {
 				log.Printf("⚠️ [Media] 唤醒压低背景音失败: %v", err)
@@ -545,9 +648,19 @@ func (m *Manager) OnVoiceWakeUp() {
 func (m *Manager) OnDialogSleep() {
 	m.mu.Lock()
 	shouldRestore := m.state == StateDucked && !m.actedInVoiceTurn && m.deferred == nil && m.deferredAction == nil
+	gen := m.playGen
 	if shouldRestore {
+		now := m.nowFunc()
+		if !m.pausedAt.IsZero() {
+			m.pausedAccum += now.Sub(m.pausedAt)
+			m.pausedAt = time.Time{}
+		}
 		m.state = StatePlaying
-		m.updatedAt = m.nowFunc()
+		m.lastPlayKickAt = now
+		m.updatedAt = now
+		if m.current != nil {
+			m.armWatchdogRemainingLocked(gen, m.current.DurationSec)
+		}
 	}
 	m.actedInVoiceTurn = false
 	parentCtx := m.runCtx
@@ -555,12 +668,39 @@ func (m *Manager) OnDialogSleep() {
 
 	if shouldRestore {
 		go func() {
-			ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
-			defer cancel()
-			if err := m.commander.DuckStop(ctx); err != nil {
-				log.Printf("⚠️ [Media] 恢复背景音失败: %v", err)
-			}
+			m.duckStopWithRetry(parentCtx, gen)
 		}()
+	}
+}
+
+func (m *Manager) duckStopWithRetry(parentCtx context.Context, gen uint64) {
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(600 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-parentCtx.Done():
+				timer.Stop()
+				return
+			}
+			m.mu.Lock()
+			stillPlaying := m.playGen == gen && m.state == StatePlaying
+			m.mu.Unlock()
+			if !stillPlaying {
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+		err := m.commander.DuckStop(ctx)
+		cancel()
+		if err == nil {
+			return
+		}
+		if attempt == 0 {
+			log.Printf("⚠️ [Media] 恢复背景音首次超时/失败，即将重试: %v", err)
+		} else {
+			log.Printf("⚠️ [Media] 恢复背景音重试仍失败: %v", err)
+		}
 	}
 }
 
@@ -576,7 +716,7 @@ func (m *Manager) OnSpeakerPlayingEvent(rawData []byte) {
 		m.mu.Unlock()
 		return
 	}
-	if m.nowFunc().Sub(m.playStartedAt) < m.idleGracePeriod {
+	if m.nowFunc().Sub(m.lastPlayKickAt) < m.idleGracePeriod {
 		m.mu.Unlock()
 		return
 	}
@@ -605,8 +745,20 @@ func (m *Manager) resolveTrack(ctx context.Context, query string) (*Track, error
 }
 
 func (m *Manager) playResolvedTrack(ctx context.Context, track *Track, bumpGen bool) error {
+	return m.playResolvedTrackWithGen(ctx, track, 0, bumpGen)
+}
+
+func (m *Manager) playResolvedTrackWithGen(ctx context.Context, track *Track, expectedGen uint64, bumpGen bool) error {
 	if track == nil {
 		return fmt.Errorf("nil track")
+	}
+	if !bumpGen && expectedGen > 0 {
+		m.mu.Lock()
+		stale := m.playGen != expectedGen
+		m.mu.Unlock()
+		if stale {
+			return nil
+		}
 	}
 	mediaURL, err := m.StreamURLForTrack(track)
 	if err != nil {
@@ -625,16 +777,27 @@ func (m *Manager) playResolvedTrack(ctx context.Context, track *Track, bumpGen b
 	}
 
 	m.mu.Lock()
+	if !bumpGen && expectedGen > 0 && m.playGen != expectedGen {
+		m.mu.Unlock()
+		if track.LocalPath != "" {
+			m.cache.Unprotect(track.LocalPath)
+		}
+		return nil
+	}
 	if bumpGen {
 		m.playGen++
 	}
 	gen := m.playGen
 	prev := m.current
+	now := m.nowFunc()
 	m.current = track
 	m.state = StatePlaying
-	m.playStartedAt = m.nowFunc()
+	m.playStartedAt = now
+	m.lastPlayKickAt = now
+	m.pausedAt = time.Time{}
+	m.pausedAccum = 0
 	m.lastErr = ""
-	m.updatedAt = m.playStartedAt
+	m.updatedAt = now
 	m.recordPlayedLocked(track)
 	m.armWatchdogLocked(gen, track.DurationSec)
 	needReplenish := m.cfg.AutoRadio && (len(m.userQueue)+len(m.autoQueue) <= radioReplenishTrigger)
@@ -697,13 +860,13 @@ func (m *Manager) advanceNextAsync(expectedGen uint64, skips int) {
 		m.mu.Lock()
 		parentCtx := m.runCtx
 		m.mu.Unlock()
-		if err := m.advanceNext(parentCtx, expectedGen, skips); err != nil {
+		if err := m.advanceNext(parentCtx, expectedGen, skips, false); err != nil {
 			log.Printf("ℹ️ [Media] 自动切歌结束: %v", err)
 		}
 	}()
 }
 
-func (m *Manager) advanceNext(ctx context.Context, expectedGen uint64, skips int) error {
+func (m *Manager) advanceNext(ctx context.Context, expectedGen uint64, skips int, manualSkip bool) error {
 	if skips >= maxConsecutiveSkips {
 		return fmt.Errorf("reached max consecutive skip limit (%d)", maxConsecutiveSkips)
 	}
@@ -713,41 +876,64 @@ func (m *Manager) advanceNext(ctx context.Context, expectedGen uint64, skips int
 		m.mu.Unlock()
 		return nil
 	}
-	if m.playMode == ModeRepeatOne && m.current != nil {
+	if !manualSkip && m.playMode == ModeRepeatOne && m.current != nil {
 		replay := *m.current
+		m.playGen++
+		nextGen := m.playGen
+		m.state = StateLoading
+		m.stopWatchdogLocked()
+		m.lastPlayKickAt = m.nowFunc()
+		m.updatedAt = m.lastPlayKickAt
 		m.mu.Unlock()
-		return m.playResolvedTrack(ctx, &replay, true)
+		return m.playResolvedTrackWithGen(ctx, &replay, nextGen, false)
 	}
 
 	item := m.popNextItemLocked()
 	if item == nil {
 		// Try synchronous replenish once if auto_radio is enabled and we have a current seed track.
-		seed := m.current
-		autoRadio := m.cfg.AutoRadio
-		m.mu.Unlock()
-
-		if autoRadio && seed != nil {
-			if added := m.replenishRadioSync(ctx, seed); added > 0 {
-				return m.advanceNext(ctx, expectedGen, skips)
-			}
-		}
-
-		m.mu.Lock()
-		if m.playGen == expectedGen {
-			prev := m.current
-			m.current = nil
-			m.state = StateIdle
+		if m.cfg.AutoRadio && m.current != nil {
+			seed := *m.current
+			m.playGen++
+			nextGen := m.playGen
+			m.state = StateLoading
 			m.stopWatchdogLocked()
-			m.updatedAt = m.nowFunc()
+			m.lastPlayKickAt = m.nowFunc()
+			m.updatedAt = m.lastPlayKickAt
 			m.mu.Unlock()
-			m.releaseTrackFile(prev, true)
-		} else {
-			m.mu.Unlock()
+
+			if added := m.replenishRadioSync(ctx, &seed); added > 0 {
+				return m.advanceNext(ctx, nextGen, skips, manualSkip)
+			}
+			m.mu.Lock()
+			if m.playGen == nextGen {
+				prev := m.current
+				m.current = nil
+				m.state = StateIdle
+				m.stopWatchdogLocked()
+				m.updatedAt = m.nowFunc()
+				m.mu.Unlock()
+				m.releaseTrackFile(prev, true)
+			} else {
+				m.mu.Unlock()
+			}
+			return errors.New("playlist finished")
 		}
+
+		prev := m.current
+		m.current = nil
+		m.state = StateIdle
+		m.stopWatchdogLocked()
+		m.updatedAt = m.nowFunc()
+		m.mu.Unlock()
+		m.releaseTrackFile(prev, true)
 		return errors.New("playlist finished")
 	}
 	m.playGen++
 	nextGen := m.playGen
+	m.state = StateLoading
+	m.stopWatchdogLocked()
+	m.lastPlayKickAt = m.nowFunc()
+	m.updatedAt = m.lastPlayKickAt
 	m.mu.Unlock()
 
 	var track *Track
@@ -759,17 +945,30 @@ func (m *Manager) advanceNext(ctx context.Context, expectedGen uint64, skips int
 	}
 	if err != nil {
 		log.Printf("⚠️ [Media] 跳过无法解析的曲目 %q: %v", item.Query, err)
-		return m.advanceNext(ctx, nextGen, skips+1)
+		return m.advanceNext(ctx, nextGen, skips+1, manualSkip)
 	}
 
-	playErr := m.playResolvedTrack(ctx, track, false)
+	m.mu.Lock()
+	stale := m.playGen != nextGen
+	m.mu.Unlock()
+	if stale {
+		if item.Track != nil && track.LocalPath != "" {
+			m.cache.Unprotect(track.LocalPath)
+		}
+		if track.LocalPath != "" {
+			m.cache.OnTrackFinished(track)
+		}
+		return nil
+	}
+
+	playErr := m.playResolvedTrackWithGen(ctx, track, nextGen, false)
 	if item.Track != nil && track.LocalPath != "" {
 		// Release prefetch protection now that playResolvedTrack owns protection.
 		m.cache.Unprotect(track.LocalPath)
 	}
 	if playErr != nil {
 		log.Printf("⚠️ [Media] 播放失败，尝试下一首 (%s): %v", track.DisplayName(), playErr)
-		return m.advanceNext(ctx, nextGen, skips+1)
+		return m.advanceNext(ctx, nextGen, skips+1, manualSkip)
 	}
 	return nil
 }
@@ -817,17 +1016,70 @@ func (m *Manager) schedulePrefetch() {
 
 	go func() {
 		tr, err := m.resolveTrack(parentCtx, query)
+		var orphaned *Track
 		m.mu.Lock()
 		target.Prefetching = false
 		if err == nil && tr != nil {
-			if tr.LocalPath != "" {
-				m.cache.Protect(tr.LocalPath)
+			if m.isQueueItemActiveLocked(target) {
+				if tr.LocalPath != "" {
+					m.cache.Protect(tr.LocalPath)
+				}
+				target.Track = tr
+				log.Printf("📦 [Media] 已预缓下一首: %s", tr.DisplayName())
+			} else {
+				orphaned = tr
 			}
-			target.Track = tr
-			log.Printf("📦 [Media] 已预缓下一首: %s", tr.DisplayName())
 		}
 		m.mu.Unlock()
+		if orphaned != nil {
+			m.cache.OnTrackFinished(orphaned)
+		}
 	}()
+}
+
+func (m *Manager) isQueueItemActiveLocked(target *queueItem) bool {
+	for _, item := range m.userQueue {
+		if item == target {
+			return true
+		}
+	}
+	for _, item := range m.autoQueue {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) clearAutoQueueLocked() []*Track {
+	var tracks []*Track
+	for _, item := range m.autoQueue {
+		if item.Track != nil {
+			tracks = append(tracks, item.Track)
+		}
+	}
+	m.autoQueue = nil
+	return tracks
+}
+
+func (m *Manager) clearUserQueueLocked() []*Track {
+	var tracks []*Track
+	for _, item := range m.userQueue {
+		if item.Track != nil {
+			tracks = append(tracks, item.Track)
+		}
+	}
+	m.userQueue = nil
+	return tracks
+}
+
+func (m *Manager) releasePrefetchedTracks(tracks []*Track) {
+	for _, tr := range tracks {
+		if tr != nil && tr.LocalPath != "" {
+			m.cache.Unprotect(tr.LocalPath)
+			m.cache.OnTrackFinished(tr)
+		}
+	}
 }
 
 func (m *Manager) scheduleRadioReplenish(seed *Track) {
@@ -946,7 +1198,29 @@ func (m *Manager) armWatchdogLocked(gen uint64, durationSec int) {
 	}
 	wait := time.Duration(durationSec)*time.Second + m.watchdogExtra
 	m.watchdogTimer = time.AfterFunc(wait, func() {
-		m.handleWatchdogTick(gen, 0)
+		m.handleWatchdogTick(gen, 0, 0)
+	})
+}
+
+func (m *Manager) armWatchdogRemainingLocked(gen uint64, durationSec int) {
+	m.stopWatchdogLocked()
+	if durationSec <= 0 {
+		return
+	}
+	elapsed := m.nowFunc().Sub(m.playStartedAt) - m.pausedAccum
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	remaining := time.Duration(durationSec)*time.Second - elapsed + m.watchdogExtra
+	minWait := m.watchdogExtra
+	if minWait < 5*time.Second {
+		minWait = 5 * time.Second
+	}
+	if remaining < minWait {
+		remaining = minWait
+	}
+	m.watchdogTimer = time.AfterFunc(remaining, func() {
+		m.handleWatchdogTick(gen, 0, 0)
 	})
 }
 
@@ -957,30 +1231,55 @@ func (m *Manager) stopWatchdogLocked() {
 	}
 }
 
-func (m *Manager) handleWatchdogTick(gen uint64, retry int) {
+func (m *Manager) handleWatchdogTick(gen uint64, playingRetry int, errRetry int) {
 	m.mu.Lock()
 	if m.playGen != gen || m.state != StatePlaying {
 		m.mu.Unlock()
 		return
 	}
 	parentCtx := m.runCtx
+	retryDelay := m.watchdogRetryDelay
+	if retryDelay <= 0 {
+		retryDelay = 10 * time.Second
+	}
 	m.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(parentCtx, 4*time.Second)
 	status, err := m.commander.QueryPlayStatus(ctx)
 	cancel()
 
-	if err == nil && status == "playing" && retry < 3 {
-		m.mu.Lock()
-		if m.playGen == gen && m.state == StatePlaying {
-			m.watchdogTimer = time.AfterFunc(5*time.Second, func() {
-				m.handleWatchdogTick(gen, retry+1)
-			})
+	if err != nil || status == "unknown" {
+		if errRetry < maxWatchdogErrRetries {
+			m.mu.Lock()
+			if m.playGen == gen && m.state == StatePlaying {
+				m.watchdogTimer = time.AfterFunc(retryDelay, func() {
+					m.handleWatchdogTick(gen, playingRetry, errRetry+1)
+				})
+			}
+			m.mu.Unlock()
+		} else {
+			log.Printf("⚠️ [Media] 时长兜底查询播放状态连续异常 (status=%s, err=%v)，暂不强制切歌", status, err)
 		}
-		m.mu.Unlock()
 		return
 	}
-	if err == nil && status == "paused" {
+
+	if status == "playing" || status == "paused" {
+		if playingRetry < maxWatchdogPlayingRetries {
+			m.mu.Lock()
+			if m.playGen == gen && m.state == StatePlaying {
+				m.watchdogTimer = time.AfterFunc(retryDelay, func() {
+					m.handleWatchdogTick(gen, playingRetry+1, 0)
+				})
+			}
+			m.mu.Unlock()
+		}
+		return
+	}
+
+	m.mu.Lock()
+	stillCurrent := m.playGen == gen && m.state == StatePlaying
+	m.mu.Unlock()
+	if !stillCurrent {
 		return
 	}
 	log.Printf("⏱️ [Media] 时长兜底确认曲目已结束 (status=%s)，自动切下一首", status)

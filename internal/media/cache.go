@@ -44,6 +44,31 @@ func (c *RollingCache) EnsureDir() error {
 	return os.MkdirAll(c.dir, 0o755)
 }
 
+// CleanupOnStartup removes orphaned temp files from interrupted downloads and,
+// when delete_after_play is enabled, removes stale cached files left by prior runs.
+func (c *RollingCache) CleanupOnStartup() {
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		fullPath := filepath.Clean(filepath.Join(c.dir, name))
+		if strings.HasPrefix(name, ".tmp-") || c.deleteAfterPlay {
+			c.mu.Lock()
+			protected := c.isProtectedLocked(fullPath)
+			c.mu.Unlock()
+			if !protected {
+				_ = os.Remove(fullPath)
+			}
+		}
+	}
+	c.EnforceLimit()
+}
+
 func (c *RollingCache) PathForKey(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(c.dir, hex.EncodeToString(sum[:16])+".mp3")
