@@ -29,25 +29,37 @@ type Options struct {
 	Model          string
 	Voice          string
 	IdleTimeoutSec int
+	LazyConnect    bool
 }
 
 type RuntimeState struct {
-	UpdatedTS          int64  `json:"updated_ts"`
-	StartedTS          int64  `json:"started_ts"`
-	Mode               string `json:"mode"`
-	CaptureBackend     string `json:"capture_backend"`
-	Model              string `json:"model"`
-	Voice              string `json:"voice"`
-	IdleTimeoutSec     int    `json:"idle_timeout_sec"`
-	SpeakerConnected   bool   `json:"speaker_connected"`
-	EngineStatus       string `json:"engine_status"`
-	DialogState        string `json:"dialog_state"`
-	CurrentSessionID   string `json:"current_session_id,omitempty"`
-	LastConnectMS      int64  `json:"last_connect_ms,omitempty"`
-	LastError          string `json:"last_error,omitempty"`
-	MicChunks          uint64 `json:"mic_chunks"`
-	MicSentChunks      uint64 `json:"mic_sent_chunks"`
-	MicDroppedChunks   uint64 `json:"mic_dropped_chunks"`
+	UpdatedTS               int64  `json:"updated_ts"`
+	StartedAtTS             int64  `json:"started_at_ts"`
+	Mode                    string `json:"mode"`
+	CaptureBackend          string `json:"capture_backend"`
+	Model                   string `json:"model"`
+	Voice                   string `json:"voice"`
+	IdleTimeoutSec          int    `json:"idle_timeout_sec"`
+	SpeakerConnected        bool   `json:"speaker_connected"`
+	SpeakerConnectedAtTS    int64  `json:"speaker_connected_at_ts"`
+	SpeakerLastDisconnectTS int64  `json:"speaker_last_disconnect_ts"`
+	SpeakerDisconnects      uint64 `json:"speaker_disconnects"`
+	EngineStatus            string `json:"engine_status"`
+	GeminiMode              string `json:"gemini_mode"`
+	GeminiState             string `json:"gemini_state"`
+	GeminiReady             bool   `json:"gemini_ready"`
+	GeminiReadyAtTS         int64  `json:"gemini_ready_at_ts"`
+	LastConnectMS           int64  `json:"last_connect_ms"`
+	GeminiIdleReconnects    uint64 `json:"gemini_idle_reconnects"`
+	GeminiErrorReconnects   uint64 `json:"gemini_error_reconnects"`
+	GeminiLastError         string `json:"gemini_last_error"`
+	DialogState             string `json:"dialog_state"`
+	CurrentSessionID        string `json:"current_session_id"`
+	LastWakeupTS            int64  `json:"last_wakeup_ts"`
+	LastSleepTS             int64  `json:"last_sleep_ts"`
+	MicChunks               uint64 `json:"mic_chunks"`
+	MicSentChunks           uint64 `json:"mic_sent_chunks"`
+	MicDroppedChunks        uint64 `json:"mic_dropped_chunks"`
 }
 
 type Record struct {
@@ -74,12 +86,14 @@ type Store struct {
 	maxRecords  int
 	maxBytes    int64
 
-	mu              sync.Mutex
-	state           RuntimeState
-	lastCompact     time.Time
-	sessionSeq      atomic.Uint64
-	turnSeq         atomic.Uint64
-	userSpeechRefNs atomic.Int64
+	mu                 sync.Mutex
+	state              RuntimeState
+	liveHub            *LiveHub
+	micCounterProvider func() (chunks, sent, dropped uint64)
+	lastCompact        time.Time
+	sessionSeq         atomic.Uint64
+	turnSeq            atomic.Uint64
+	userSpeechRefNs    atomic.Int64
 
 	pendingPrompt   int32
 	pendingResponse int32
@@ -98,6 +112,10 @@ func NewStore(opts Options) (*Store, error) {
 	if opts.DataDir == "" {
 		opts.DataDir = "./data"
 	}
+	geminiMode := "always_on"
+	if opts.CaptureBackend == "usock" || opts.LazyConnect {
+		geminiMode = "on_demand"
+	}
 	store := &Store{
 		enabled:     opts.Enabled,
 		statePath:   filepath.Join(opts.DataDir, "state.json"),
@@ -107,13 +125,15 @@ func NewStore(opts Options) (*Store, error) {
 		lastCompact: now,
 		state: RuntimeState{
 			UpdatedTS:      now.Unix(),
-			StartedTS:      now.Unix(),
+			StartedAtTS:    now.Unix(),
 			Mode:           opts.Mode,
 			CaptureBackend: opts.CaptureBackend,
 			Model:          opts.Model,
 			Voice:          opts.Voice,
 			IdleTimeoutSec: opts.IdleTimeoutSec,
 			EngineStatus:   "standby",
+			GeminiMode:     geminiMode,
+			GeminiState:    "standby",
 			DialogState:    "sleeping",
 		},
 	}
@@ -129,12 +149,57 @@ func NewStore(opts Options) (*Store, error) {
 	return store, nil
 }
 
+func (s *Store) SetLiveHub(hub *LiveHub) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.liveHub = hub
+	s.mu.Unlock()
+}
+
+func (s *Store) SetMicCounterProvider(fn func() (chunks, sent, dropped uint64)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.micCounterProvider = fn
+	s.mu.Unlock()
+}
+
+func (s *Store) CurrentSessionID() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.CurrentSessionID
+}
+
 func (s *Store) SetMode(mode string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	s.state.Mode = mode
+	s.writeStateLocked()
+	s.mu.Unlock()
+}
+
+func (s *Store) SetActiveEngine(mode, model, voice string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if mode != "" {
+		s.state.Mode = mode
+	}
+	if model != "" {
+		s.state.Model = model
+	}
+	if voice != "" {
+		s.state.Voice = voice
+	}
 	s.writeStateLocked()
 	s.mu.Unlock()
 }
@@ -155,6 +220,7 @@ func (s *Store) OnSpeakerConnect() {
 	}
 	s.mu.Lock()
 	s.state.SpeakerConnected = true
+	s.state.SpeakerConnectedAtTS = time.Now().Unix()
 	s.writeStateLocked()
 	s.mu.Unlock()
 }
@@ -165,6 +231,8 @@ func (s *Store) OnSpeakerDisconnect() {
 	}
 	s.mu.Lock()
 	s.state.SpeakerConnected = false
+	s.state.SpeakerLastDisconnectTS = time.Now().Unix()
+	s.state.SpeakerDisconnects++
 	s.state.DialogState = "sleeping"
 	s.state.CurrentSessionID = ""
 	s.writeStateLocked()
@@ -177,6 +245,8 @@ func (s *Store) OnEngineConnecting() {
 	}
 	s.mu.Lock()
 	s.state.EngineStatus = "connecting"
+	s.state.GeminiState = "connecting"
+	s.state.GeminiReady = false
 	s.writeStateLocked()
 	s.mu.Unlock()
 }
@@ -187,8 +257,11 @@ func (s *Store) OnEngineReady(connectMS int64) {
 	}
 	s.mu.Lock()
 	s.state.EngineStatus = "ready"
+	s.state.GeminiState = "ready"
+	s.state.GeminiReady = true
+	s.state.GeminiReadyAtTS = time.Now().Unix()
 	s.state.LastConnectMS = connectMS
-	s.state.LastError = ""
+	s.state.GeminiLastError = ""
 	s.writeStateLocked()
 	s.mu.Unlock()
 }
@@ -199,6 +272,8 @@ func (s *Store) OnEngineStandby() {
 	}
 	s.mu.Lock()
 	s.state.EngineStatus = "standby"
+	s.state.GeminiState = "standby"
+	s.state.GeminiReady = false
 	s.writeStateLocked()
 	s.mu.Unlock()
 }
@@ -208,12 +283,17 @@ func (s *Store) OnEngineDisconnected(err error, idle bool) {
 		return
 	}
 	s.mu.Lock()
+	s.state.GeminiReady = false
 	if idle {
 		s.state.EngineStatus = "standby"
+		s.state.GeminiState = "standby"
+		s.state.GeminiIdleReconnects++
 	} else {
 		s.state.EngineStatus = "reconnecting"
+		s.state.GeminiState = "reconnecting"
+		s.state.GeminiErrorReconnects++
 		if err != nil {
-			s.state.LastError = truncateText(err.Error(), 240)
+			s.state.GeminiLastError = truncateText(err.Error(), 240)
 		}
 	}
 	s.writeStateLocked()
@@ -239,6 +319,7 @@ func (s *Store) OnWakeUp(source string) {
 		})
 	}
 	s.state.DialogState = "listening"
+	s.state.LastWakeupTS = now
 	s.writeStateLocked()
 }
 
@@ -248,10 +329,11 @@ func (s *Store) OnSleep(reason string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now().Unix()
 	if s.state.CurrentSessionID != "" {
 		s.appendRecordLocked(Record{
 			Type:      "session_end",
-			TS:        time.Now().Unix(),
+			TS:        now,
 			SessionID: s.state.CurrentSessionID,
 			Mode:      s.state.Mode,
 			Reason:    reason,
@@ -259,6 +341,7 @@ func (s *Store) OnSleep(reason string) {
 		s.state.CurrentSessionID = ""
 	}
 	s.state.DialogState = "sleeping"
+	s.state.LastSleepTS = now
 	s.writeStateLocked()
 }
 
@@ -363,10 +446,19 @@ func (s *Store) Snapshot() RuntimeState {
 }
 
 func (s *Store) writeStateLocked() {
+	if s.micCounterProvider != nil {
+		chunks, sent, dropped := s.micCounterProvider()
+		s.state.MicChunks = chunks
+		s.state.MicSentChunks = sent
+		s.state.MicDroppedChunks = dropped
+	}
+	s.state.UpdatedTS = time.Now().Unix()
+	if s.liveHub != nil {
+		s.liveHub.PublishState(s.state)
+	}
 	if !s.enabled {
 		return
 	}
-	s.state.UpdatedTS = time.Now().Unix()
 	encoded, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		return
@@ -379,6 +471,9 @@ func (s *Store) writeStateLocked() {
 }
 
 func (s *Store) appendRecordLocked(rec Record) {
+	if s.liveHub != nil {
+		s.liveHub.PublishRecord(rec)
+	}
 	if !s.enabled {
 		return
 	}

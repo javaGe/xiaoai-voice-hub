@@ -31,9 +31,9 @@ speaker:
     period_size: 360
     buffer_size: 1440
   pacer:
-    frame_bytes: 4800        # 24kHz * 2B * 0.1s = 100ms
-    pre_roll_ms: 600         # 音箱端维持约 6 帧防抖缓冲
-    tail_guard_ms: 1200      # 尾音保护时长，防止自激回声
+    frame_bytes: 7680        # 24kHz * 2B * 0.16s = 160ms（<=8192B 上限，减少公网隧道包频）
+    pre_roll_ms: 2000        # 音箱端维持约 12.5 帧（2s）防抖缓冲，吸收跨海隧道抖动且远低于 100 帧上限
+    tail_guard_ms: 2400      # 尾音保护时长（需略大于 pre_roll_ms），防止自激回声
 
 dialog:
   # 默认引擎模式：modular（模式 A：STT -> Agent -> TTS）或 native_live（模式 B：Gemini Live）
@@ -50,15 +50,17 @@ dialog:
     - "退出对话"
   mode_switch:
     to_native_live_keywords:
+      - "切换语音模式"
+      - "进入语音模式"
+      - "语音模式"
       - "切换英语模式"
       - "进入英语模式"
-      - "我要练英语"
-      - "英语陪练模式"
     to_modular_keywords:
+      - "切换智能模式"
+      - "进入智能模式"
+      - "智能模式"
+      - "切回智能模式"
       - "切回中文模式"
-      - "退出英语模式"
-      - "切回助手模式"
-      - "切回默认模式"
     # 模式切换时是否将最近 N 轮对话摘要带入目标引擎
     carry_context_turns: 4
 
@@ -75,20 +77,30 @@ engines:
     agent:
       # 可选：hermes | openai_compat | cli
       provider: "hermes"
-      endpoint: "http://127.0.0.1:8080/v1/chat/completions"
+      endpoint: "http://127.0.0.1:8642/v1/chat/completions"
       api_key: "${AGENT_API_KEY}"
-      model: "default"
+      model: "hermes-agent"
       session_key: "xiaoai-home"
-      timeout_sec: 45
+      # Hermes 语音通道推理强度（low 最快，不影响 Telegram 默认档位）
+      reasoning_effort: "low"
+      timeout_sec: 120
       system_prompt: |
         你是一个运行在智能音箱上的中文语音助手与个人 Agent 入口。
         1. 默认时区为北京时间（Asia/Shanghai）。涉及实时时间、音乐播放、设备控制或服务器任务时，优先调用已注册工具。
-        2. 回复面向语音播报：口语化、清晰自然，禁止输出 Markdown 标记、表格或大段原始日志。
-        3. 根据问题复杂度自适应长度：简单问答简明干练，复杂问题或朗读任务完整讲完，不要中途反问“要不要继续”。
-        4. 当用户道别或要求结束对话时，用简短礼貌的一句话道别即可。
+        2. 默认直接语音回复：用口语化、自然精炼的中文回答（日常问答 2~4 句话讲清重点），禁止输出 Markdown 标记、代码块、表格、原始 URL、括号域名引用或大段日志。
+        3. 实时联网问答与长文播报：需要查热点新闻、天气或最新进展时，快速检索拿到核心事实后直接口语化播报，不要念出 `[1]` 脚标或网址；复杂问题或朗读任务完整讲完，不要中途反问“要不要继续”。
+        4. 音乐与有声书播放（启用 media.enabled: true 且用户说想听歌、点歌、放某位歌手/风格的音乐或有声故事时）：
+           - 通过本机控制接口 `http://127.0.0.1:4398` 触发播放（若配置了 `XIAOAI_MEDIA_CONTROL_TOKEN` 请附带 `Authorization: Bearer ...`）。
+           - 指定单曲点歌：调用 `POST /api/media/play`，JSON 示例：`{"query":"周杰伦 晴天","mode":"play_now","defer":true,"seed_tracks":["周杰伦 七里香","周杰伦 稻香","周杰伦 夜曲","周杰伦 枫","林俊杰 江南"]}`；务必顺手在 `seed_tracks` 中附带 5~8 首同歌手或相近风格的推荐曲名，确保点歌播完后自动续播下一首。
+           - 插播下一首 / 加入队列：分别设 `"mode":"play_next"` 或 `"mode":"enqueue"`。
+           - 模糊点歌（如“放点歌”“放点粤语老歌”“放点适合晚上写代码的轻音乐”）：直接挑选 8~10 首合适曲目调用 `POST /api/media/play_list`，JSON 示例：`{"tracks":["...","..."],"defer":true}`。
+           - 触发成功后立刻简短语音确认（例如“好的，马上为你播放周杰伦的晴天”），不要输出接口 JSON 或长篇解释。
+        5. 如已为 Agent 挂载消息推送（如 Telegram/企业微信/飞书）或定时任务工具，可在用户明确要求发到手机或后台异步处理时调用，并语音简短反馈状态。
+        6. 当用户道别或要求结束对话时，用简短礼貌的一句话道别即可。
     tts:
-      # 可选：edge_tts | cosyvoice_http | kokoro_http | openai_tts
+      # 可选：edge_tts | http_tts | cosyvoice_http | kokoro_http | openai_tts
       provider: "edge_tts"
+      endpoint: "http://127.0.0.1:4401/tts"
       voice: "zh-CN-XiaoxiaoNeural"
       rate: "+0%"
       pitch: "+0Hz"
@@ -149,8 +161,63 @@ skills:
         command: "codex"
         risk: "high"
 
+# 媒体播放与可插拔音源（默认滚动临时缓存 + 播完即删，几乎不占 VPS 硬盘）
+media:
+  enabled: false
+  # 音箱可访问的公网/隧道基础地址（复用与 WSS 相同的域名，例如 https://voice.example.com）
+  public_base_url: "${XIAOAI_MEDIA_PUBLIC_URL}"
+  # 供 Hermes / 本机脚本调用的媒体控制 API（强制仅允许绑定回环地址，禁止暴露公网）
+  control_addr: "127.0.0.1:4398"
+  # 可选：本机控制 API 令牌（不设则仅依赖 127.0.0.1 回环隔离）
+  control_token: "${XIAOAI_MEDIA_CONTROL_TOKEN}"
+  # 可选：/media/stream/ 短时签名密钥（留空则每次启动自动生成随机密钥）
+  stream_secret: "${XIAOAI_MEDIA_STREAM_SECRET}"
+  # 临时滚动缓存目录
+  cache_dir: "./data/media_cache"
+  # 磁盘硬上限（MB）；配合 delete_after_play: true 时常驻仅占当前+预缓下一首约 10~15MB
+  cache_max_mb: 64
+  # 切歌或停止后立刻删除临时下载的音频文件（几乎 0 硬盘占用）
+  delete_after_play: true
+  # 单曲最大下载限制（MB），防止误下载超长视频占满带宽或磁盘
+  max_file_mb: 30
+  # 统一转码为标准 MP3 码率（kbps），128k 兼顾音质与跨国隧道播放稳定性
+  bitrate_kbps: 128
+  # 签名播放 URL 有效期（秒）
+  url_ttl_sec: 1800
+  # 队列剩余 <= 2 首时自动根据当前曲目补充相似电台曲目
+  auto_radio: true
+  # 播歌途中喊「小爱同学」时自动压低背景音，普通问答休眠后自动恢复
+  duck_on_wake: true
+  default_volume_step: 10
+  # 可选：本地已有音乐/有声书目录（命中优先直播，不走外网且不会被自动删除）
+  local_dirs: []
+  # 默认在线检索源：需在服务端安装 yt-dlp 与 ffmpeg（海外 VPS 优先 youtube，bilibili 兜底）
+  ytdlp:
+    enabled: true
+    binary: "yt-dlp"
+    ffmpeg_binary: "ffmpeg"
+    search_sources:
+      - "youtube"
+      - "soundcloud"
+      - "bilibili"
+    # 可选：如机房 IP 触发 YouTube 验证，可配置独立小号 cookies.txt 路径
+    cookies_file: ""
+    proxy: ""
+    timeout_sec: 45
+  # 可选：外部 HTTP 音源适配器（兼容 lx-go 的 /api/music/search 与 /api/music/url）
+  external_http:
+    enabled: false
+    base_url: "http://127.0.0.1:9527"
+    token: ""
+    sources: "wy,kw"
+    quality: "128k"
+    timeout_sec: 10
+
 telemetry:
   enabled: true
   data_dir: "./data"
   max_dialog_records: 2000
   max_dialog_bytes: 5242880
+  # 可选：内网实时监控 SSE 推送（不配置则自动关闭；若启用必须同时配置令牌）
+  live_addr: "${XIAOAI_LIVE_ADDR}"
+  live_token: "${XIAOAI_LIVE_TOKEN}"

@@ -278,6 +278,9 @@ func (e *Engine) runSession(ctx context.Context) error {
 	defer func() {
 		e.mgr.Detach(session)
 		_ = session.Close()
+		if cb.OnDraftClear != nil {
+			cb.OnDraftClear()
+		}
 		if turnInProgress {
 			turnInProgress = false
 			e.turnInProgress.Store(false)
@@ -363,6 +366,9 @@ func (e *Engine) runSession(ctx context.Context) error {
 			turnAudioBytes = 0
 			turnOutText = ""
 			turnInText = ""
+			if cb.OnDraftClear != nil {
+				cb.OnDraftClear()
+			}
 			if !wasMuted && cb.OnInterruptedByServer != nil {
 				cb.OnInterruptedByServer()
 			}
@@ -402,12 +408,18 @@ func (e *Engine) runSession(ctx context.Context) error {
 		if sc.InputTranscription != nil && sc.InputTranscription.Text != "" {
 			turnInText += sc.InputTranscription.Text
 			e.userSpeechRefNs.Store(time.Now().UnixNano())
+			if cb.OnDraftUpdate != nil {
+				cb.OnDraftUpdate(turnInText, turnOutText)
+			}
 			if cb.OnUserTranscript != nil {
 				cb.OnUserTranscript(sc.InputTranscription.Text, false)
 			}
 		}
 		if sc.OutputTranscription != nil && sc.OutputTranscription.Text != "" && !e.dropCurrentTurnAudio.Load() {
 			turnOutText += sc.OutputTranscription.Text
+			if cb.OnDraftUpdate != nil {
+				cb.OnDraftUpdate(turnInText, turnOutText)
+			}
 		}
 
 		if sc.TurnComplete {
@@ -418,6 +430,9 @@ func (e *Engine) runSession(ctx context.Context) error {
 			audioMS := int64(turnAudioBytes) * 1000 / 48000
 			latencyMS := turnLatencyMS
 
+			if cb.OnDraftClear != nil {
+				cb.OnDraftClear()
+			}
 			turnInProgress = false
 			e.turnInProgress.Store(false)
 			turnAudioBytes = 0

@@ -87,6 +87,9 @@ type Server struct {
 
 	connMu  sync.RWMutex
 	current *connSession
+
+	routesMu    sync.RWMutex
+	extraRoutes map[string]http.Handler
 }
 
 func NewServer(cfg *config.Config, cb Callbacks) *Server {
@@ -123,8 +126,25 @@ func (s *Server) PlayAudioConfig() AudioConfig {
 	}
 }
 
+func (s *Server) RegisterRoute(pattern string, handler http.Handler) {
+	if strings.TrimSpace(pattern) == "" || handler == nil {
+		return
+	}
+	s.routesMu.Lock()
+	defer s.routesMu.Unlock()
+	if s.extraRoutes == nil {
+		s.extraRoutes = make(map[string]http.Handler)
+	}
+	s.extraRoutes[pattern] = handler
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.routesMu.RLock()
+	for pattern, handler := range s.extraRoutes {
+		mux.Handle(pattern, handler)
+	}
+	s.routesMu.RUnlock()
 	mux.HandleFunc("/", s.handleWS)
 	return mux
 }
@@ -249,6 +269,7 @@ func (s *Server) runKeepalive(ctx context.Context, sess *connSession) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	consecutiveMisses := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -257,13 +278,23 @@ func (s *Server) runKeepalive(ctx context.Context, sess *connSession) {
 			pingCtx, cancel := context.WithTimeout(ctx, timeout)
 			err := sess.conn.Ping(pingCtx)
 			cancel()
-			if err != nil {
-				if ctx.Err() == nil {
-					log.Printf("⚠️ WebSocket 心跳失败 (%s): %v，关闭连接等待重连", sess.remoteAddr, err)
-					sess.conn.CloseNow()
-				}
+			if err == nil {
+				consecutiveMisses = 0
+				continue
+			}
+			if ctx.Err() != nil {
 				return
 			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				consecutiveMisses++
+				if consecutiveMisses < 2 {
+					log.Printf("⚠️ WebSocket 心跳第 %d 次超时 (%s): %v，暂不强制断开，等待下一轮检测", consecutiveMisses, sess.remoteAddr, err)
+					continue
+				}
+			}
+			log.Printf("⚠️ WebSocket 心跳失败 (%s): %v，关闭连接等待重连", sess.remoteAddr, err)
+			sess.conn.CloseNow()
+			return
 		}
 	}
 }

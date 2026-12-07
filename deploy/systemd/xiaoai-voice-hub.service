@@ -1,5 +1,6 @@
 [Unit]
 Description=XiaoAI Voice Hub (Dual-Mode AI Voice Gateway for XiaoAI Speakers)
+# 如需将可选 SSE 实时监控绑定到 Tailscale 网卡，可在 After= 中追加 tailscaled.service
 After=network-online.target
 Wants=network-online.target
 

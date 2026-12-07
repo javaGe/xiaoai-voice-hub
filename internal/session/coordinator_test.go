@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/javaGe/xiaoai-voice-hub/internal/audio"
 	"github.com/javaGe/xiaoai-voice-hub/internal/config"
 	"github.com/javaGe/xiaoai-voice-hub/internal/engine"
+	"github.com/javaGe/xiaoai-voice-hub/internal/gateway"
 )
 
 type fakeEngine struct {
@@ -19,6 +21,7 @@ type fakeEngine struct {
 	interrupts   atomic.Int32
 	pushedChunks atomic.Int32
 	streamEnds   atomic.Int32
+	resets       atomic.Int32
 }
 
 func (f *fakeEngine) Mode() engine.Mode                                    { return f.mode }
@@ -28,7 +31,7 @@ func (f *fakeEngine) Deactivate(context.Context, string) error             { f.d
 func (f *fakeEngine) PushAudio([]byte) error                               { f.pushedChunks.Add(1); return nil }
 func (f *fakeEngine) EndOfSpeech() error                                   { f.streamEnds.Add(1); return nil }
 func (f *fakeEngine) Interrupt() error                                     { f.interrupts.Add(1); return nil }
-func (f *fakeEngine) ResetSession()                                        {}
+func (f *fakeEngine) ResetSession()                                        { f.resets.Add(1) }
 
 type fakeSpeaker struct {
 	restarts  atomic.Int32
@@ -145,5 +148,217 @@ func TestMatchEndKeyword(t *testing.T) {
 	}
 	if kw, ok := MatchEndKeyword("bye!", kws); !ok || kw != "bye" {
 		t.Fatalf("expected exact short ascii match bye, got %q %v", kw, ok)
+	}
+}
+
+func TestCoordinatorDualModeSwitchingAndSleepReset(t *testing.T) {
+	cfg := config.Default()
+	cfg.Speaker.CaptureBackend = "usock"
+	cfg.Speaker.Pacer.TailGuardMs = 15
+	cfg.Dialog.DefaultMode = "modular"
+	cfg.Dialog.ResetModeOnSleep = true
+
+	modEng := &fakeEngine{mode: engine.ModeModular}
+	liveEng := &fakeEngine{mode: engine.ModeNativeLive}
+	router := engine.NewRouter(engine.ModeModular)
+	router.Register(modEng)
+	router.Register(liveEng)
+
+	pacer := audio.NewPacer(48000, 4800, 0, nil)
+	defer pacer.Close()
+	spk := &fakeSpeaker{}
+
+	coord := NewCoordinator(cfg, router, pacer, spk, nil)
+	coord.OnWakeUp("kws")
+
+	// Mode A -> say "切换语音模式" -> intercepted & switched to Mode B after turn finishes
+	reply, handled := coord.TryInterceptCommand("帮我切换语音模式")
+	if !handled || reply == "" {
+		t.Fatalf("expected mode switch command to be intercepted, got handled=%v reply=%q", handled, reply)
+	}
+	coord.OnTurnStart()
+	coord.OnTurnFinished("帮我切换语音模式")
+	time.Sleep(80 * time.Millisecond)
+
+	if router.ActiveMode() != engine.ModeNativeLive {
+		t.Fatalf("expected active mode native_live, got %s", router.ActiveMode())
+	}
+	if liveEng.activates.Load() != 1 {
+		t.Fatalf("expected native_live engine activated once, got %d", liveEng.activates.Load())
+	}
+
+	// Mode B -> say "切换智能模式" -> switched back to Mode A and Gemini Live deactivated
+	coord.OnTurnStart()
+	coord.OnTurnFinished("切换智能模式")
+	time.Sleep(80 * time.Millisecond)
+
+	if router.ActiveMode() != engine.ModeModular {
+		t.Fatalf("expected active mode modular, got %s", router.ActiveMode())
+	}
+	if liveEng.deactivates.Load() != 1 {
+		t.Fatalf("expected native_live deactivated on switch back, got %d", liveEng.deactivates.Load())
+	}
+}
+
+func TestCoordinatorTurnAbortBeforeSpeakingUnlocksMic(t *testing.T) {
+	cfg := config.Default()
+	cfg.Speaker.CaptureBackend = "usock"
+	cfg.Speaker.Pacer.TailGuardMs = 20
+
+	eng := &fakeEngine{mode: engine.ModeModular}
+	router := engine.NewRouter(engine.ModeModular)
+	router.Register(eng)
+	pacer := audio.NewPacer(48000, 4800, 0, nil)
+	defer pacer.Close()
+	spk := &fakeSpeaker{}
+
+	coord := NewCoordinator(cfg, router, pacer, spk, nil)
+	coord.OnWakeUp("kws")
+	// Simulate STT error before OnTurnStart (pacer.BeginTurn was never called)
+	coord.OnTurnAborted(errors.New("empty stt transcript"))
+
+	time.Sleep(60 * time.Millisecond)
+	if spk.continues.Load() != 1 {
+		t.Fatalf("expected ContinueDialog even when abort occurs before speaking, got %d", spk.continues.Load())
+	}
+}
+
+func TestCoordinatorThinkingPausesSleepGatesMicAndAllowsWakeInterrupt(t *testing.T) {
+	cfg := config.Default()
+	cfg.Speaker.CaptureBackend = "usock"
+	cfg.Dialog.IdleTimeoutSec = 1
+	cfg.Speaker.Pacer.TailGuardMs = 10
+
+	eng := &fakeEngine{mode: engine.ModeModular}
+	router := engine.NewRouter(engine.ModeModular)
+	router.Register(eng)
+	pacer := audio.NewPacer(48000, 4800, 0, nil)
+	defer pacer.Close()
+	spk := &fakeSpeaker{}
+
+	coord := NewCoordinator(cfg, router, pacer, spk, nil)
+	coord.idleTimeout = 80 * time.Millisecond
+	coord.OnWakeUp("kws")
+	coord.OnTurnThinking()
+
+	// Ambient audio during thinking must be dropped without forwarding to engine.
+	coord.OnRecordAudio(make([]byte, 320))
+	if coord.SentAudioChunks.Load() != 0 {
+		t.Fatalf("expected ambient audio dropped while thinking, sent=%d", coord.SentAudioChunks.Load())
+	}
+
+	// Wait longer than idleTimeout: must NOT sleep while thinking!
+	time.Sleep(140 * time.Millisecond)
+	if !coord.IsDialogActive() || !coord.IsAIThinking() {
+		t.Fatalf("expected dialog active and thinking past idleTimeout, active=%v thinking=%v",
+			coord.IsDialogActive(), coord.IsAIThinking())
+	}
+
+	// Wake word during thinking must interrupt once (deduplicated across paired kws + speech:Keyword).
+	coord.OnWakeUp("kws")
+	coord.OnWakeUp("speech:Keyword")
+	if coord.IsAIThinking() {
+		t.Fatal("expected thinking cleared after wake-word interrupt")
+	}
+	if eng.interrupts.Load() != 1 {
+		t.Fatalf("expected exactly 1 interrupt on paired wake-word during thinking, got %d", eng.interrupts.Load())
+	}
+}
+
+func TestCoordinatorResetDialogCommand(t *testing.T) {
+	cfg := config.Default()
+	cfg.Speaker.CaptureBackend = "usock"
+	cfg.Speaker.Pacer.TailGuardMs = 10
+
+	eng := &fakeEngine{mode: engine.ModeModular}
+	router := engine.NewRouter(engine.ModeModular)
+	router.Register(eng)
+	pacer := audio.NewPacer(48000, 4800, 0, nil)
+	defer pacer.Close()
+	spk := &fakeSpeaker{}
+
+	coord := NewCoordinator(cfg, router, pacer, spk, nil)
+	coord.OnWakeUp("kws")
+
+	reply, handled := coord.TryInterceptCommand("开启新对话")
+	if !handled || reply == "" {
+		t.Fatalf("expected reset command intercepted, got handled=%v reply=%q", handled, reply)
+	}
+	coord.OnTurnStart()
+	coord.OnTurnFinished("开启新对话")
+	time.Sleep(60 * time.Millisecond)
+
+	if eng.resets.Load() != 1 {
+		t.Fatalf("expected engine ResetSession called once after confirmation turn, got %d", eng.resets.Load())
+	}
+}
+
+type fakeMediaController struct {
+	wakeups       atomic.Int32
+	sleeps        atomic.Int32
+	playingEvents atomic.Int32
+	deferred      atomic.Bool
+	consumed      atomic.Int32
+}
+
+func (f *fakeMediaController) IsMediaSessionActive() bool         { return true }
+func (f *fakeMediaController) OnVoiceWakeUp()                     { f.wakeups.Add(1) }
+func (f *fakeMediaController) OnDialogSleep()                     { f.sleeps.Add(1) }
+func (f *fakeMediaController) OnSpeakerPlayingEvent(_ []byte)     { f.playingEvents.Add(1) }
+func (f *fakeMediaController) ConsumeDeferredPlayback() bool {
+	if f.deferred.Swap(false) {
+		f.consumed.Add(1)
+		return true
+	}
+	return false
+}
+func (f *fakeMediaController) HandleVoiceControl(_ context.Context, userText string) (string, bool, bool) {
+	if userText == "下一首" {
+		f.deferred.Store(true)
+		return "好的，下一首。", true, true
+	}
+	return "", false, false
+}
+
+func TestCoordinatorMediaHooksAndDeferredSleep(t *testing.T) {
+	cfg := config.Default()
+	cfg.Speaker.CaptureBackend = "usock"
+	cfg.Speaker.Pacer.TailGuardMs = 10
+
+	eng := &fakeEngine{mode: engine.ModeModular}
+	router := engine.NewRouter(engine.ModeModular)
+	router.Register(eng)
+	pacer := audio.NewPacer(48000, 4800, 0, nil)
+	defer pacer.Close()
+	spk := &fakeSpeaker{}
+	mediaCtrl := &fakeMediaController{}
+
+	coord := NewCoordinator(cfg, router, pacer, spk, nil)
+	coord.SetMediaController(mediaCtrl)
+
+	rawPlaying := json.RawMessage(`"Idle"`)
+	coord.OnSpeakerEvent(gateway.Event{Event: "playing", Data: &rawPlaying})
+	if mediaCtrl.playingEvents.Load() != 1 {
+		t.Fatalf("expected playing event forwarded to media controller")
+	}
+
+	coord.OnWakeUp("kws")
+	if mediaCtrl.wakeups.Load() != 1 {
+		t.Fatalf("expected OnVoiceWakeUp called")
+	}
+
+	reply, handled := coord.TryInterceptCommand("下一首")
+	if !handled || reply == "" {
+		t.Fatalf("expected media voice control intercepted")
+	}
+	coord.OnTurnStart()
+	coord.OnTurnFinished("下一首")
+	time.Sleep(60 * time.Millisecond)
+
+	if mediaCtrl.consumed.Load() != 1 {
+		t.Fatalf("expected ConsumeDeferredPlayback called after TTS confirmation")
+	}
+	if coord.IsDialogActive() {
+		t.Fatalf("expected speaker to enter sleep so music plays cleanly")
 	}
 }

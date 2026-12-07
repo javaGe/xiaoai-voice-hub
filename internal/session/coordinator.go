@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -23,21 +24,43 @@ type SpeakerController interface {
 	ReArmRecordingForSleep() error
 }
 
+type MediaController interface {
+	IsMediaSessionActive() bool
+	OnVoiceWakeUp()
+	OnDialogSleep()
+	OnSpeakerPlayingEvent(rawData []byte)
+	ConsumeDeferredPlayback() bool
+	HandleVoiceControl(ctx context.Context, userText string) (reply string, shouldSleep bool, handled bool)
+}
+
 type Coordinator struct {
 	cfg       *config.Config
 	router    *engine.Router
 	pacer     *audio.Pacer
 	speaker   SpeakerController
 	telemetry *telemetry.Store
+	liveHub   *telemetry.LiveHub
+	media     MediaController
 
 	usockActive  bool
 	idleTimeout  time.Duration
 	tailGuard    time.Duration
 	endKeywords  []string
+	toVoiceKws   []string
+	toSmartKws   []string
+	resetCtxKws  []string
+	carryTurns   int
 	dialogActive atomic.Bool
+	isAIThinking atomic.Bool
 	isAISpeaking atomic.Bool
 	dialogGen    atomic.Uint64
 	turnGen      atomic.Uint64
+
+	switchMu            sync.Mutex
+	pendingSwitchMode   engine.Mode
+	pendingResetSession bool
+	pendingMediaSleep   bool
+	recentTurns         []dialogTurn
 
 	RecChunks       atomic.Uint64
 	RecBytes        atomic.Uint64
@@ -45,6 +68,11 @@ type Coordinator struct {
 	SentAudioChunks atomic.Uint64
 
 	bargeInResetFn func()
+}
+
+type dialogTurn struct {
+	User string
+	AI   string
 }
 
 func NewCoordinator(
@@ -64,6 +92,10 @@ func NewCoordinator(
 		idleTimeout: time.Duration(cfg.Dialog.IdleTimeoutSec) * time.Second,
 		tailGuard:   time.Duration(cfg.Speaker.Pacer.TailGuardMs) * time.Millisecond,
 		endKeywords: append([]string(nil), cfg.Dialog.EndKeywords...),
+		toVoiceKws:  append([]string(nil), cfg.Dialog.ModeSwitch.ToNativeLiveKeywords...),
+		toSmartKws:  append([]string(nil), cfg.Dialog.ModeSwitch.ToModularKeywords...),
+		resetCtxKws: []string{"开启新对话", "清空上下文", "清空记忆", "重置对话", "忘记刚才的"},
+		carryTurns:  cfg.Dialog.ModeSwitch.CarryContextTurns,
 	}
 	c.dialogActive.Store(!c.usockActive)
 	c.bargeInResetFn = func() {
@@ -81,8 +113,16 @@ func NewCoordinator(
 }
 
 func (c *Coordinator) IsDialogActive() bool { return c.dialogActive.Load() }
+func (c *Coordinator) IsAIThinking() bool   { return c.isAIThinking.Load() }
 func (c *Coordinator) IsAISpeaking() bool   { return c.isAISpeaking.Load() }
 func (c *Coordinator) TurnGen() uint64      { return c.turnGen.Load() }
+func (c *Coordinator) SetLiveHub(hub *telemetry.LiveHub) {
+	c.liveHub = hub
+}
+
+func (c *Coordinator) SetMediaController(ctrl MediaController) {
+	c.media = ctrl
+}
 
 func (c *Coordinator) EngineCallbacks() engine.Callbacks {
 	return engine.Callbacks{
@@ -98,8 +138,27 @@ func (c *Coordinator) EngineCallbacks() engine.Callbacks {
 		OnDisconnected: func(err error, idle bool) {
 			c.telemetry.OnEngineDisconnected(err, idle)
 		},
-		OnUserTranscript: func(_ string, _ bool) {
+		OnUserTranscript: func(text string, final bool) {
 			c.OnUserSpeechActivity()
+			if final {
+				c.detectModeSwitchTranscript(text)
+			}
+		},
+		TryInterceptCommand: func(userText string) (string, bool) {
+			return c.TryInterceptCommand(userText)
+		},
+		OnDraftUpdate: func(userText, aiText string) {
+			if c.liveHub != nil {
+				c.liveHub.UpdateDraft(c.telemetry.CurrentSessionID(), userText, aiText)
+			}
+		},
+		OnDraftClear: func() {
+			if c.liveHub != nil {
+				c.liveHub.ClearDraft()
+			}
+		},
+		OnTurnThinking: func() {
+			c.OnTurnThinking()
 		},
 		OnTurnStart: func() {
 			c.OnTurnStart()
@@ -110,6 +169,7 @@ func (c *Coordinator) EngineCallbacks() engine.Callbacks {
 			}
 		},
 		OnTurnFinished: func(userText, aiText string, audioMS, latencyMS int64) {
+			c.recordRecentTurn(userText, aiText)
 			c.telemetry.RecordTurn(userText, aiText, audioMS, latencyMS, "turn_complete")
 			c.OnTurnFinished(userText)
 		},
@@ -131,6 +191,7 @@ func (c *Coordinator) ResetForConnection() {
 	if c.pacer != nil {
 		c.pacer.Reset()
 	}
+	c.isAIThinking.Store(false)
 	c.isAISpeaking.Store(false)
 	c.dialogActive.Store(!c.usockActive)
 
@@ -165,12 +226,16 @@ func (c *Coordinator) OnSpeakerEvent(ev gateway.Event) {
 				_ = eng.Activate(context.Background(), "speech:FollowUp", "")
 			}
 		case "End":
-			if c.dialogActive.Load() && !c.isAISpeaking.Load() {
+			if c.dialogActive.Load() && !c.isAISpeaking.Load() && !c.isAIThinking.Load() {
 				c.telemetry.MarkUserSpeechRef()
 				if eng, err := c.router.ActiveEngine(); err == nil {
 					_ = eng.EndOfSpeech()
 				}
 			}
+		}
+	case "playing":
+		if c.media != nil && ev.Data != nil {
+			c.media.OnSpeakerPlayingEvent(*ev.Data)
 		}
 	}
 }
@@ -182,7 +247,7 @@ func (c *Coordinator) OnRecordAudio(pcm16k []byte) {
 		c.RecDropSpeaking.Add(1)
 		return
 	}
-	if c.isAISpeaking.Load() {
+	if c.isAISpeaking.Load() || c.isAIThinking.Load() {
 		c.RecDropSpeaking.Add(1)
 		return
 	}
@@ -196,11 +261,16 @@ func (c *Coordinator) OnRecordAudio(pcm16k []byte) {
 // OnWakeUp handles hardware wake-word events and deduplicates paired kws + speech:Keyword barge-ins.
 func (c *Coordinator) OnWakeUp(source string) {
 	wasSpeaking := c.isAISpeaking.Swap(false)
+	wasThinking := c.isAIThinking.Swap(false)
+	wasBusy := wasSpeaking || wasThinking
 	c.dialogActive.Store(true)
+	if c.media != nil {
+		c.media.OnVoiceWakeUp()
+	}
 
 	if eng, err := c.router.ActiveEngine(); err == nil {
 		_ = eng.Activate(context.Background(), source, "")
-		if wasSpeaking {
+		if wasBusy {
 			_ = eng.Interrupt()
 		}
 	}
@@ -215,6 +285,13 @@ func (c *Coordinator) OnWakeUp(source string) {
 		if c.bargeInResetFn != nil {
 			c.bargeInResetFn()
 		}
+	} else if wasThinking {
+		c.turnGen.Add(1)
+		if c.pacer != nil {
+			c.pacer.Reset()
+		}
+		c.telemetry.SetDialogState("listening")
+		log.Printf("⚡ 唤醒词打断 AI 思考 (%s)", source)
 	} else {
 		log.Printf("👋 唤醒进入对话模式 (%s)", source)
 	}
@@ -224,10 +301,16 @@ func (c *Coordinator) OnWakeUp(source string) {
 }
 
 func (c *Coordinator) OnUserSpeechActivity() {
-	if !c.usockActive || !c.dialogActive.Load() || c.isAISpeaking.Load() {
+	if !c.usockActive || !c.dialogActive.Load() || c.isAISpeaking.Load() || c.isAIThinking.Load() {
 		return
 	}
 	c.scheduleIdleSleep()
+}
+
+func (c *Coordinator) OnTurnThinking() {
+	c.dialogGen.Add(1)
+	c.isAIThinking.Store(true)
+	c.telemetry.SetDialogState("thinking")
 }
 
 func (c *Coordinator) OnTurnStart() {
@@ -236,6 +319,7 @@ func (c *Coordinator) OnTurnStart() {
 	if c.pacer != nil {
 		c.pacer.BeginTurn(gen)
 	}
+	c.isAIThinking.Store(false)
 	c.isAISpeaking.Store(true)
 	c.telemetry.SetDialogState("speaking")
 }
@@ -243,27 +327,32 @@ func (c *Coordinator) OnTurnStart() {
 func (c *Coordinator) OnTurnFinished(userText string) {
 	gen := c.turnGen.Load()
 	endKw, shouldEnd := MatchEndKeyword(userText, c.endKeywords)
+	if !shouldEnd {
+		c.detectModeSwitchTranscript(userText)
+	}
 
 	if c.pacer != nil {
 		c.pacer.FinishTurn(gen, func(stats audio.PacerStats) {
 			log.Printf("🔇 1.0x 播报推送完毕 (发送=%dB)，等待尾音 %s", stats.SentBytes, c.tailGuard)
-			c.unlockMicAfterTurn(gen, shouldEnd, endKw, false)
+			c.unlockMicAfterTurn(gen, shouldEnd, endKw, false, true)
 		})
 		return
 	}
-	go c.unlockMicAfterTurn(gen, shouldEnd, endKw, false)
+	go c.unlockMicAfterTurn(gen, shouldEnd, endKw, false, true)
 }
 
 func (c *Coordinator) OnTurnAborted(err error) {
 	gen := c.turnGen.Load()
+	wasSpeaking := c.isAISpeaking.Load()
+	c.isAIThinking.Store(false)
 	log.Printf("⚠️ AI 回答中途异常中断 (%v)，准备恢复麦克风防止锁死", err)
-	if c.pacer != nil {
+	if c.pacer != nil && wasSpeaking {
 		c.pacer.FinishTurn(gen, func(_ audio.PacerStats) {
-			c.unlockMicAfterTurn(gen, false, "", true)
+			c.unlockMicAfterTurn(gen, false, "", true, true)
 		})
 		return
 	}
-	go c.unlockMicAfterTurn(gen, false, "", true)
+	go c.unlockMicAfterTurn(gen, false, "", true, wasSpeaking)
 }
 
 func (c *Coordinator) OnInterruptedByServer() {
@@ -271,24 +360,44 @@ func (c *Coordinator) OnInterruptedByServer() {
 	if c.pacer != nil {
 		c.pacer.Reset()
 	}
+	c.isAIThinking.Store(false)
 	c.isAISpeaking.Store(false)
 	c.telemetry.SetDialogState("listening")
 	c.scheduleIdleSleep()
 }
 
-func (c *Coordinator) unlockMicAfterTurn(gen uint64, shouldEnd bool, endKw string, isAbort bool) {
-	if c.tailGuard > 0 {
+func (c *Coordinator) unlockMicAfterTurn(gen uint64, shouldEnd bool, endKw string, isAbort bool, waitTailGuard bool) {
+	if waitTailGuard && c.tailGuard > 0 {
 		time.Sleep(c.tailGuard)
 	}
 	if c.turnGen.Load() != gen {
 		return
 	}
 	if shouldEnd && c.usockActive {
+		c.clearPendingSwitch()
 		c.EnterSleep("口令结束: " + endKw)
 		return
 	}
+	if c.media != nil && c.media.ConsumeDeferredPlayback() {
+		c.consumePendingMediaSleep()
+		if c.usockActive {
+			c.EnterSleep("开始播放音乐")
+			return
+		}
+	}
+	if c.consumePendingMediaSleep() && c.usockActive {
+		c.EnterSleep("媒体播控完成")
+		return
+	}
+	if target, ok := c.consumePendingSwitch(); ok {
+		c.applyModeSwitch(target)
+	}
+	if c.consumePendingReset() {
+		c.applySessionReset()
+	}
 	if c.usockActive {
 		if !c.dialogActive.Load() {
+			c.isAIThinking.Store(false)
 			c.isAISpeaking.Store(false)
 			c.telemetry.SetDialogState("sleeping")
 			return
@@ -299,6 +408,7 @@ func (c *Coordinator) unlockMicAfterTurn(gen uint64, shouldEnd bool, endKw strin
 			}
 		}
 	}
+	c.isAIThinking.Store(false)
 	c.isAISpeaking.Store(false)
 	c.telemetry.SetDialogState("listening")
 	if isAbort {
@@ -320,7 +430,7 @@ func (c *Coordinator) scheduleIdleSleep() {
 		if c.dialogGen.Load() != gen {
 			return
 		}
-		if !c.dialogActive.Load() || c.isAISpeaking.Load() {
+		if !c.dialogActive.Load() || c.isAISpeaking.Load() || c.isAIThinking.Load() {
 			return
 		}
 		c.EnterSleep(fmt.Sprintf("静音超时 %s", wait))
@@ -337,17 +447,22 @@ func (c *Coordinator) EnterSleep(reason string) {
 	if c.pacer != nil {
 		c.pacer.Reset()
 	}
+	c.isAIThinking.Store(false)
 	c.isAISpeaking.Store(false)
 
 	if c.cfg.Dialog.ResetModeOnSleep {
 		_ = c.router.ResetToDefault(context.Background(), reason)
-		c.telemetry.SetMode(string(c.router.ActiveMode()))
+		c.syncTelemetryForMode(c.router.ActiveMode())
 	} else if eng, err := c.router.ActiveEngine(); err == nil {
 		_ = eng.Deactivate(context.Background(), reason)
 	}
+	c.clearPendingSwitch()
 
 	if !wasActive {
 		return
+	}
+	if c.media != nil {
+		c.media.OnDialogSleep()
 	}
 	c.telemetry.OnSleep(reason)
 	log.Printf("💤 结束对话并进入休眠（%s），下次请喊「小爱同学」唤醒", reason)
@@ -395,6 +510,203 @@ func normalizeSpaced(s string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func (c *Coordinator) TryInterceptCommand(userText string) (string, bool) {
+	if c.router == nil {
+		return "", false
+	}
+	active := c.router.ActiveMode()
+	if target, matchedKw, ok := c.matchModeSwitchTarget(active, userText); ok {
+		c.setPendingSwitch(target)
+		if target == engine.ModeNativeLive {
+			log.Printf("🔀 收到模式切换口令 (%q)，播报确认后切入模式 B（语音模式）", matchedKw)
+			return "好的，已切换到语音模式。", true
+		}
+		log.Printf("🔀 收到模式切换口令 (%q)，播报确认后切入模式 A（智能模式）", matchedKw)
+		return "好的，已切换到智能模式。", true
+	}
+	if kw, ok := MatchEndKeyword(userText, c.resetCtxKws); ok {
+		c.setPendingReset()
+		log.Printf("🧹 收到重置会话口令 (%q)，播报确认后清空对话上下文", kw)
+		return "好的，已开启新对话，请说。", true
+	}
+	if c.media != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		reply, shouldSleep, handled := c.media.HandleVoiceControl(ctx, userText)
+		cancel()
+		if handled {
+			if shouldSleep {
+				c.setPendingMediaSleep()
+			}
+			return reply, true
+		}
+	}
+	return "", false
+}
+
+func (c *Coordinator) setPendingMediaSleep() {
+	c.switchMu.Lock()
+	c.pendingMediaSleep = true
+	c.switchMu.Unlock()
+}
+
+func (c *Coordinator) consumePendingMediaSleep() bool {
+	c.switchMu.Lock()
+	defer c.switchMu.Unlock()
+	if !c.pendingMediaSleep {
+		return false
+	}
+	c.pendingMediaSleep = false
+	return true
+}
+
+func (c *Coordinator) detectModeSwitchTranscript(userText string) {
+	if c.router == nil {
+		return
+	}
+	active := c.router.ActiveMode()
+	target, matchedKw, ok := c.matchModeSwitchTarget(active, userText)
+	if !ok {
+		return
+	}
+	c.setPendingSwitch(target)
+	log.Printf("🔀 检测到模式切换口令 (%q)，本轮结束后切换至 %s", matchedKw, target)
+}
+
+func (c *Coordinator) matchModeSwitchTarget(active engine.Mode, userText string) (engine.Mode, string, bool) {
+	if active != engine.ModeNativeLive {
+		if kw, ok := MatchEndKeyword(userText, c.toVoiceKws); ok {
+			return engine.ModeNativeLive, kw, true
+		}
+	}
+	if active != engine.ModeModular {
+		if kw, ok := MatchEndKeyword(userText, c.toSmartKws); ok {
+			return engine.ModeModular, kw, true
+		}
+	}
+	return "", "", false
+}
+
+func (c *Coordinator) setPendingSwitch(target engine.Mode) {
+	c.switchMu.Lock()
+	c.pendingSwitchMode = target
+	c.switchMu.Unlock()
+}
+
+func (c *Coordinator) clearPendingSwitch() {
+	c.switchMu.Lock()
+	c.pendingSwitchMode = ""
+	c.pendingResetSession = false
+	c.switchMu.Unlock()
+}
+
+func (c *Coordinator) setPendingReset() {
+	c.switchMu.Lock()
+	c.pendingResetSession = true
+	c.switchMu.Unlock()
+}
+
+func (c *Coordinator) consumePendingReset() bool {
+	c.switchMu.Lock()
+	defer c.switchMu.Unlock()
+	if !c.pendingResetSession {
+		return false
+	}
+	c.pendingResetSession = false
+	return true
+}
+
+func (c *Coordinator) applySessionReset() {
+	c.switchMu.Lock()
+	c.recentTurns = nil
+	c.switchMu.Unlock()
+	if c.router == nil {
+		return
+	}
+	if eng, err := c.router.ActiveEngine(); err == nil {
+		eng.ResetSession()
+	}
+	log.Println("🧹 已重置当前会话上下文")
+}
+
+func (c *Coordinator) consumePendingSwitch() (engine.Mode, bool) {
+	c.switchMu.Lock()
+	defer c.switchMu.Unlock()
+	if c.pendingSwitchMode == "" {
+		return "", false
+	}
+	target := c.pendingSwitchMode
+	c.pendingSwitchMode = ""
+	return target, true
+}
+
+func (c *Coordinator) applyModeSwitch(target engine.Mode) {
+	if c.router == nil {
+		return
+	}
+	seed := c.buildSeedContext()
+	if err := c.router.SwitchMode(context.Background(), target, seed); err != nil {
+		log.Printf("❌ 切换模式到 %s 失败: %v", target, err)
+		return
+	}
+	c.syncTelemetryForMode(target)
+	log.Printf("✅ 已切换至模式: %s", target)
+}
+
+func (c *Coordinator) syncTelemetryForMode(mode engine.Mode) {
+	if c.telemetry == nil || c.cfg == nil {
+		return
+	}
+	switch mode {
+	case engine.ModeModular:
+		c.telemetry.SetActiveEngine(string(mode), c.cfg.Engines.Modular.Agent.Model, c.cfg.Engines.Modular.TTS.Voice)
+	default:
+		c.telemetry.SetActiveEngine(string(mode), c.cfg.Engines.NativeLive.Model, c.cfg.Engines.NativeLive.Speech.Voice)
+	}
+}
+
+func (c *Coordinator) recordRecentTurn(userText, aiText string) {
+	if c.carryTurns <= 0 {
+		return
+	}
+	u := strings.TrimSpace(userText)
+	a := strings.TrimSpace(aiText)
+	if u == "" && a == "" {
+		return
+	}
+	c.switchMu.Lock()
+	defer c.switchMu.Unlock()
+	c.recentTurns = append(c.recentTurns, dialogTurn{User: u, AI: a})
+	if len(c.recentTurns) > c.carryTurns {
+		c.recentTurns = c.recentTurns[len(c.recentTurns)-c.carryTurns:]
+	}
+}
+
+func (c *Coordinator) buildSeedContext() string {
+	if c.carryTurns <= 0 {
+		return ""
+	}
+	c.switchMu.Lock()
+	turns := append([]dialogTurn(nil), c.recentTurns...)
+	c.switchMu.Unlock()
+	if len(turns) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, turn := range turns {
+		if turn.User != "" {
+			sb.WriteString("用户：")
+			sb.WriteString(turn.User)
+			sb.WriteByte('\n')
+		}
+		if turn.AI != "" {
+			sb.WriteString("助手：")
+			sb.WriteString(turn.AI)
+			sb.WriteByte('\n')
+		}
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 func MatchEndKeyword(userText string, keywords []string) (string, bool) {

@@ -68,3 +68,17 @@ speaker:
 		t.Fatalf("expected error for invalid capture_backend")
 	}
 }
+
+func TestParseRejectsNonLoopbackMediaControlAddr(t *testing.T) {
+	raw := []byte(`
+server:
+  port: 4399
+media:
+  enabled: true
+  public_base_url: "https://voice.example.com"
+  control_addr: "0.0.0.0:4398"
+`)
+	if _, err := Parse(raw, nil); err == nil {
+		t.Fatalf("expected error when media.control_addr is not loopback")
+	}
+}

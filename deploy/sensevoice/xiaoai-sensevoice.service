@@ -1,0 +1,38 @@
+[Unit]
+Description=XiaoAI SenseVoice Local STT & TTS Fallback Sidecar
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xiaoai-stt
+Group=xiaoai-stt
+WorkingDirectory=/opt/xiaoai-sensevoice
+Environment=SENSEVOICE_HOST=127.0.0.1
+Environment=SENSEVOICE_PORT=4401
+Environment=SENSEVOICE_MODEL_DIR=/opt/xiaoai-sensevoice/model
+Environment=SENSEVOICE_THREADS=2
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/xiaoai-sensevoice/venv/bin/python3 /opt/xiaoai-sensevoice/server.py
+Restart=on-failure
+RestartSec=5
+
+# Defense-in-depth sandboxing
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/opt/xiaoai-sensevoice
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

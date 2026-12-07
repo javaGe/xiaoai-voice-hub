@@ -5,6 +5,7 @@ go 1.24.0
 require (
 	github.com/coder/websocket v1.8.15
 	github.com/google/uuid v1.6.0
+	github.com/hajimehoshi/go-mp3 v0.3.4
 	google.golang.org/genai v1.50.0
 	gopkg.in/yaml.v3 v3.0.1
 )
