@@ -33,6 +33,9 @@ credentials.json
 *.p12
 *.pfx
 *.crt
+cookies.txt
+*.cookies
+*.cookie
 deploy/reverse-proxy/Caddyfile
 deploy/reverse-proxy/nginx.conf
 hardware/oh2p/templates/server.txt
@@ -51,8 +54,14 @@ hardware/**/macos/aml_image_v2_packer
 # Local models, runtime state & logs
 /models/
 /data/
+/media_cache/
 /logs/
+__pycache__/
+*.pyc
 *.log
+*.mp3
+*.wav
+*.pcm
 state.json
 dialogs.jsonl
 

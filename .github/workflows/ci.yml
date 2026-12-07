@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  sanitize:
+    name: Security & Sanitize Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run sanitize-check.sh
+        run: ./scripts/sanitize-check.sh
+
+  go-test-build:
+    name: Go Test, Vet & Cross-Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go vet
+        run: go vet ./...
+      - name: Go test with race detector
+        run: go test -race -count=1 ./...
+      - name: Build linux/amd64
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/voice-hub-amd64 ./cmd/voice-hub
+      - name: Build linux/arm64
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/voice-hub-arm64 ./cmd/voice-hub
+
+  sidecar-and-scripts:
+    name: Sidecar & Hardware Scripts Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check SenseVoice sidecar Python syntax
+        run: python3 -m py_compile deploy/sensevoice/server.py
+      - name: Check client-patch ssh-password unit tests
+        run: node --test hardware/oh2p/client-patch/test/ssh-password.test.mjs
+      - name: Check shell script syntax
+        run: |
+          bash -n scripts/doctor.sh
+          bash -n scripts/sanitize-check.sh
+          bash -n hardware/oh2p/install-client.sh
+          bash -n hardware/oh2p/flash-tool/fetch-flash-bin.sh
+          bash -n hardware/oh2p/flash-tool/flash
+          bash -n hardware/oh2p/flash-tool/flash-watch-macos.sh

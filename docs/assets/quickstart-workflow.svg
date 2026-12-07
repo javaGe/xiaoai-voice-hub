@@ -1,0 +1,234 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1680 780">
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap');
+    text {
+      font-family: 'JetBrains Mono', 'PingFang SC', 'Noto Sans SC', 'SF Mono', sans-serif;
+    }
+  </style>
+
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.6"/>
+    </pattern>
+
+    <marker id="arrow-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee"/>
+    </marker>
+    <marker id="arrow-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#34d399"/>
+    </marker>
+    <marker id="arrow-amber" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrow-violet" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#a78bfa"/>
+    </marker>
+    <marker id="arrow-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#fb923c"/>
+    </marker>
+    <marker id="arrow-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185"/>
+    </marker>
+    <marker id="arrow-blue" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrow-slate" markerWidth="9" markerHeight="6" refX="8" refY="3" orient="auto">
+      <polygon points="0 0, 9 3, 0 6" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <!-- ==================== LAYER 1: BACKGROUND & GRID ==================== -->
+  <rect width="100%" height="100%" fill="#0f172a"/>
+  <rect width="100%" height="100%" fill="url(#grid)"/>
+
+  <!-- ==================== LAYER 2: SECTION CONTAINERS ==================== -->
+  <!-- Upper Section: 0 -> 1 Deployment Pipeline -->
+  <rect x="30" y="96" width="1620" height="352" rx="14" fill="rgba(30,41,59,0.28)" stroke="#334155" stroke-width="1.2"/>
+  <text x="50" y="121" fill="#e2e8f0" font-size="12" font-weight="700">从 0 到 1 搭建全流程（6 个阶段 + 硬性验收门禁）</text>
+
+  <!-- Dual Path Banner -->
+  <rect x="50" y="136" width="772" height="34" rx="7" fill="rgba(8,51,68,0.45)" stroke="#22d3ee" stroke-width="1"/>
+  <text x="436" y="157" fill="#e0f2fe" font-size="9.5" font-weight="600" text-anchor="middle">路径 A · AI Agent 协同搭建：将仓库交给 Codex / Claude Code / Antigravity，执行 docs/guides/ai-setup-runbook.md</text>
+
+  <rect x="858" y="136" width="772" height="34" rx="7" fill="rgba(6,78,59,0.42)" stroke="#34d399" stroke-width="1"/>
+  <text x="1244" y="157" fill="#d1fae5" font-size="9.5" font-weight="600" text-anchor="middle">路径 B · 开发者手工部署：按 docs/guides/00-prerequisites.md → 05-dual-mode-and-skills.md 逐步操作</text>
+
+  <!-- Lower Section: Dual-Mode State Machine -->
+  <rect x="30" y="472" width="1620" height="248" rx="14" fill="rgba(30,41,59,0.28)" stroke="#334155" stroke-width="1.2"/>
+  <text x="50" y="497" fill="#e2e8f0" font-size="12" font-weight="700">双模式对话生命周期与低成本运行流转（休眠零录音上传 · 模式 B 按需惰性连接）</text>
+
+  <!-- ==================== LAYER 3: CONNECTION ARROWS ==================== -->
+  <!-- Stage 0 -> 1 -> 2 -> 3 -> 4 -> 5 -->
+  <line x1="290" y1="306" x2="318" y2="306" stroke="#22d3ee" stroke-width="2.2" marker-end="url(#arrow-cyan)"/>
+  <line x1="558" y1="306" x2="586" y2="306" stroke="#fbbf24" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+  <line x1="826" y1="306" x2="854" y2="306" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+  <line x1="1094" y1="306" x2="1122" y2="306" stroke="#a78bfa" stroke-width="2.2" marker-end="url(#arrow-violet)"/>
+  <line x1="1362" y1="306" x2="1390" y2="306" stroke="#fb923c" stroke-width="2.2" marker-end="url(#arrow-orange)"/>
+
+  <!-- State Machine Arrows -->
+  <!-- S1 (Sleeping) -> S2 (Mode A) -->
+  <line x1="348" y1="566" x2="462" y2="566" stroke="#22d3ee" stroke-width="2.2" marker-end="url(#arrow-cyan)"/>
+  <!-- S2 (Mode A) -> S1 (Sleeping) -->
+  <line x1="462" y1="628" x2="348" y2="628" stroke="#94a3b8" stroke-width="1.9" stroke-dasharray="5,3" marker-end="url(#arrow-slate)"/>
+
+  <!-- S2 (Mode A) -> S3 (Mode B) -->
+  <line x1="802" y1="566" x2="916" y2="566" stroke="#a78bfa" stroke-width="2.2" marker-end="url(#arrow-violet)"/>
+  <!-- S3 (Mode B) -> S2 (Mode A) -->
+  <line x1="916" y1="628" x2="802" y2="628" stroke="#34d399" stroke-width="2.0" marker-end="url(#arrow-emerald)"/>
+
+  <!-- S3 (Mode B) -> S1 (Auto sleep + disconnect back to Sleeping) -->
+  <path d="M 1086,668 L 1086,698 L 204,698 L 204,668" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-dasharray="6,3" marker-end="url(#arrow-slate)"/>
+
+  <!-- S2/S3 <-> S4 (Barge-In) -->
+  <line x1="1256" y1="566" x2="1352" y2="566" stroke="#fb7185" stroke-width="2.2" marker-end="url(#arrow-rose)"/>
+  <line x1="1352" y1="628" x2="1256" y2="628" stroke="#34d399" stroke-width="2.0" stroke-dasharray="5,3" marker-end="url(#arrow-emerald)"/>
+
+  <!-- ==================== LAYER 4 & 5: STAGE CARDS ==================== -->
+  <!-- Stage 0 -->
+  <rect x="50" y="190" width="240" height="236" rx="10" fill="#0f172a"/>
+  <rect x="50" y="190" width="240" height="236" rx="10" fill="rgba(8,51,68,0.42)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="170" y="216" fill="#22d3ee" font-size="11.5" font-weight="700" text-anchor="middle">Stage 0 · 前置准备</text>
+  <text x="170" y="234" fill="#94a3b8" font-size="8.4" text-anchor="middle">docs/guides/00-prerequisites.md</text>
+  <text x="170" y="260" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 确认音箱 OH2P (1.62.2)</text>
+  <text x="170" y="280" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 准备数据传输 Type-C 线</text>
+  <text x="170" y="300" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 备好 Agent / Gemini Key</text>
+  <text x="170" y="320" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 执行 ./scripts/doctor.sh</text>
+  <text x="170" y="340" fill="#94a3b8" font-size="8.3" text-anchor="middle">切勿升级原厂固件版本</text>
+  <rect x="66" y="376" width="208" height="32" rx="6" fill="rgba(34,211,238,0.16)" stroke="#22d3ee" stroke-width="0.9"/>
+  <text x="170" y="396" fill="#67e8f9" font-size="8.6" font-weight="600" text-anchor="middle">门禁: 主机依赖与 API 连通</text>
+
+  <!-- Stage 1 -->
+  <rect x="318" y="190" width="240" height="236" rx="10" fill="#0f172a"/>
+  <rect x="318" y="190" width="240" height="236" rx="10" fill="rgba(120,53,15,0.34)" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="438" y="216" fill="#fbbf24" font-size="11.5" font-weight="700" text-anchor="middle">Stage 1 · 刷机开 SSH</text>
+  <text x="438" y="234" fill="#94a3b8" font-size="8.4" text-anchor="middle">docs/guides/01-flash-speaker.md</text>
+  <text x="438" y="260" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• client-patch 打包补丁固件</text>
+  <text x="438" y="280" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 0.1s 轮询捕获 U-Boot 线刷</text>
+  <text x="438" y="300" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 保留 boot1 原厂双分区备份</text>
+  <text x="438" y="320" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 完成后删除 .env / .mi.json</text>
+  <text x="438" y="340" fill="#94a3b8" font-size="8.3" text-anchor="middle">免拆机 · 支持随时救砖</text>
+  <rect x="334" y="376" width="208" height="32" rx="6" fill="rgba(251,191,36,0.16)" stroke="#fbbf24" stroke-width="0.9"/>
+  <text x="438" y="396" fill="#fde68a" font-size="8.6" font-weight="600" text-anchor="middle">门禁: ssh root@音箱IP 成功</text>
+
+  <!-- Stage 2 -->
+  <rect x="586" y="190" width="240" height="236" rx="10" fill="#0f172a"/>
+  <rect x="586" y="190" width="240" height="236" rx="10" fill="rgba(6,78,59,0.42)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="706" y="216" fill="#34d399" font-size="11.5" font-weight="700" text-anchor="middle">Stage 2 · 部署服务端</text>
+  <text x="706" y="234" fill="#94a3b8" font-size="8.4" text-anchor="middle">docs/guides/02-deploy-server.md</text>
+  <text x="706" y="260" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• go build 编译静态二进制</text>
+  <text x="706" y="280" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 配置 config.yaml + .env(600)</text>
+  <text x="706" y="300" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• systemd 或 Docker Compose</text>
+  <text x="706" y="320" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 模式 A 配套 SenseVoice :4401</text>
+  <text x="706" y="340" fill="#94a3b8" font-size="8.3" text-anchor="middle">可选安装 yt-dlp + ffmpeg 听歌</text>
+  <rect x="602" y="376" width="208" height="32" rx="6" fill="rgba(52,211,153,0.16)" stroke="#34d399" stroke-width="0.9"/>
+  <text x="706" y="396" fill="#6ee7b7" font-size="8.6" font-weight="600" text-anchor="middle">门禁: :4399 返回 HTTP 401</text>
+
+  <!-- Stage 3 -->
+  <rect x="854" y="190" width="240" height="236" rx="10" fill="#0f172a"/>
+  <rect x="854" y="190" width="240" height="236" rx="10" fill="rgba(76,29,149,0.40)" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="974" y="216" fill="#a78bfa" font-size="11.5" font-weight="700" text-anchor="middle">Stage 3 · 公网 WSS 接入</text>
+  <text x="974" y="234" fill="#94a3b8" font-size="8.4" text-anchor="middle">docs/guides/03-network-tunnel.md</text>
+  <text x="974" y="260" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• Cloudflare Tunnel 零端口暴露</text>
+  <text x="974" y="280" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 或 Caddy / Nginx TLS 反代</text>
+  <text x="974" y="300" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 转发域名 → 127.0.0.1:4399</text>
+  <text x="974" y="320" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 仅暴露 WSS + 签名音频流</text>
+  <text x="974" y="340" fill="#94a3b8" font-size="8.3" text-anchor="middle">25s Ping 内置防隧道断连</text>
+  <rect x="870" y="376" width="208" height="32" rx="6" fill="rgba(167,139,250,0.16)" stroke="#a78bfa" stroke-width="0.9"/>
+  <text x="974" y="396" fill="#ddd6fe" font-size="8.6" font-weight="600" text-anchor="middle">门禁: 公网 https 返回 401</text>
+
+  <!-- Stage 4 -->
+  <rect x="1122" y="190" width="240" height="236" rx="10" fill="#0f172a"/>
+  <rect x="1122" y="190" width="240" height="236" rx="10" fill="rgba(251,146,60,0.22)" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="1242" y="216" fill="#fb923c" font-size="11.5" font-weight="700" text-anchor="middle">Stage 4 · 音箱客户端</text>
+  <text x="1242" y="234" fill="#94a3b8" font-size="8.4" text-anchor="middle">docs/guides/04-setup-speaker-client.md</text>
+  <text x="1242" y="260" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 运行 install-client.sh 一键装</text>
+  <text x="1242" y="280" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 写 -capture-backend=usock</text>
+  <text x="1242" y="300" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 配置 /data/init.sh 开机自启</text>
+  <text x="1242" y="320" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 查 data/state.json 在线状态</text>
+  <text x="1242" y="340" fill="#94a3b8" font-size="8.3" text-anchor="middle">注意 usock 参数必须带等号</text>
+  <rect x="1138" y="376" width="208" height="32" rx="6" fill="rgba(251,146,60,0.18)" stroke="#fb923c" stroke-width="0.9"/>
+  <text x="1242" y="396" fill="#fed7aa" font-size="8.6" font-weight="600" text-anchor="middle">门禁: 音箱播报欢迎语</text>
+
+  <!-- Stage 5 -->
+  <rect x="1390" y="190" width="240" height="236" rx="10" fill="#0f172a"/>
+  <rect x="1390" y="190" width="240" height="236" rx="10" fill="rgba(59,130,246,0.28)" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="1510" y="216" fill="#60a5fa" font-size="11.5" font-weight="700" text-anchor="middle">Stage 5 · 6 项真机验收</text>
+  <text x="1510" y="234" fill="#94a3b8" font-size="8.4" text-anchor="middle">docs/guides/05 &amp; 06</text>
+  <text x="1510" y="260" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 喊小爱唤醒 + 多轮连续对话</text>
+  <text x="1510" y="280" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 实时时间 + 长文途中秒打断</text>
+  <text x="1510" y="300" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 口令切双模式 + 语音点歌</text>
+  <text x="1510" y="320" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 跑 sanitize-check.sh 防泄露</text>
+  <text x="1510" y="340" fill="#94a3b8" font-size="8.3" text-anchor="middle">断电重启自动重连无感恢复</text>
+  <rect x="1406" y="376" width="208" height="32" rx="6" fill="rgba(96,165,250,0.20)" stroke="#60a5fa" stroke-width="0.9"/>
+  <text x="1510" y="396" fill="#bfdbfe" font-size="8.6" font-weight="600" text-anchor="middle">门禁: 全链路稳定 + 零泄露</text>
+
+  <!-- ==================== LOWER SECTION: STATE MACHINE NODES ==================== -->
+  <!-- S1: SLEEPING -->
+  <rect x="60" y="526" width="288" height="142" rx="12" fill="#0f172a"/>
+  <rect x="60" y="526" width="288" height="142" rx="12" fill="rgba(30,41,59,0.62)" stroke="#94a3b8" stroke-width="1.6"/>
+  <text x="204" y="553" fill="#ffffff" font-size="11.5" font-weight="700" text-anchor="middle">SLEEPING · 休眠待机态</text>
+  <text x="204" y="576" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• mipns 本地离线监听「小爱同学」</text>
+  <text x="204" y="596" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 待机零录音上传 · 隐私安全</text>
+  <text x="204" y="616" fill="#34d399" font-size="8.8" text-anchor="middle">• Gemini Live 保持断开 = 0 费用</text>
+  <text x="204" y="636" fill="#94a3b8" font-size="8.5" text-anchor="middle">• 背景音乐自动恢复正常音量播放</text>
+
+  <!-- S2: MODE A -->
+  <rect x="462" y="526" width="340" height="142" rx="12" fill="#0f172a"/>
+  <rect x="462" y="526" width="340" height="142" rx="12" fill="rgba(8,51,68,0.45)" stroke="#22d3ee" stroke-width="1.8"/>
+  <text x="632" y="553" fill="#22d3ee" font-size="11.5" font-weight="700" text-anchor="middle">MODE A · 智能模式（默认）</text>
+  <text x="632" y="576" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 本地 SenseVoice STT → Agent → Edge-TTS</text>
+  <text x="632" y="596" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 播音级标准普通话 · 零实时语音 API 费</text>
+  <text x="632" y="616" fill="#fbbf24" font-size="8.8" text-anchor="middle">• 高频播控零延迟直截（切歌 / 暂停 / 音量）</text>
+  <text x="632" y="636" fill="#94a3b8" font-size="8.5" text-anchor="middle">• 支持多轮追问 / 语音点歌 / 服务器 Agent 派活</text>
+
+  <!-- S3: MODE B -->
+  <rect x="916" y="526" width="340" height="142" rx="12" fill="#0f172a"/>
+  <rect x="916" y="526" width="340" height="142" rx="12" fill="rgba(76,29,149,0.42)" stroke="#a78bfa" stroke-width="1.8"/>
+  <text x="1086" y="553" fill="#a78bfa" font-size="11.5" font-weight="700" text-anchor="middle">MODE B · 语音 / 英语模式（按需）</text>
+  <text x="1086" y="576" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• Google Gemini Live 惰性按需建连</text>
+  <text x="1086" y="596" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 端到端原生语音 · 可听英语发音并纠音</text>
+  <text x="1086" y="616" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 建连期 FIFO 缓冲防吞开头字 + GoAway 续传</text>
+  <text x="1086" y="636" fill="#94a3b8" font-size="8.5" text-anchor="middle">• 共享 Skill Bus（实时时间 / 音箱媒体工具）</text>
+
+  <!-- S4: BARGE-IN -->
+  <rect x="1352" y="526" width="276" height="142" rx="12" fill="#0f172a"/>
+  <rect x="1352" y="526" width="276" height="142" rx="12" fill="rgba(136,19,55,0.38)" stroke="#fb7185" stroke-width="1.6"/>
+  <text x="1490" y="553" fill="#fb7185" font-size="11.5" font-weight="700" text-anchor="middle">BARGE-IN · 随时秒打断</text>
+  <text x="1490" y="576" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 长文播报中喊「小爱同学」触发</text>
+  <text x="1490" y="596" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 配对事件去重 + 递增 turnGen</text>
+  <text x="1490" y="616" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 毫秒级 Reset Pacer 清空缓冲</text>
+  <text x="1490" y="636" fill="#94a3b8" font-size="8.5" text-anchor="middle">• 丢弃旧回合残留包 · 立即听新问</text>
+
+  <!-- ==================== LAYER 6: ARROW LABELS ==================== -->
+  <!-- S1 <-> S2 -->
+  <rect x="358" y="544" width="94" height="19" rx="4" fill="#0f172a" stroke="#164e63" stroke-width="0.8"/>
+  <text x="405" y="557" fill="#22d3ee" font-size="8.1" font-weight="600" text-anchor="middle">喊「小爱同学」</text>
+
+  <rect x="358" y="634" width="94" height="19" rx="4" fill="#0f172a" stroke="#475569" stroke-width="0.8"/>
+  <text x="405" y="647" fill="#cbd5e1" font-size="8" text-anchor="middle">再见 / 静音 45s</text>
+
+  <!-- S2 <-> S3 -->
+  <rect x="812" y="544" width="94" height="19" rx="4" fill="#0f172a" stroke="#4c1d95" stroke-width="0.8"/>
+  <text x="859" y="557" fill="#a78bfa" font-size="8" font-weight="600" text-anchor="middle">切换语音/英语</text>
+
+  <rect x="812" y="634" width="94" height="19" rx="4" fill="#0f172a" stroke="#065f46" stroke-width="0.8"/>
+  <text x="859" y="647" fill="#34d399" font-size="8" font-weight="600" text-anchor="middle">切回智能模式</text>
+
+  <!-- S3 -> S1 bottom -->
+  <rect x="530" y="688" width="260" height="19" rx="4" fill="#0f172a" stroke="#475569" stroke-width="0.8"/>
+  <text x="660" y="701" fill="#cbd5e1" font-size="8.2" text-anchor="middle">说「再见」或静音 45s → 自动断连并回归默认模式 A</text>
+
+  <!-- S3 <-> S4 -->
+  <rect x="1262" y="544" width="84" height="19" rx="4" fill="#0f172a" stroke="#881337" stroke-width="0.8"/>
+  <text x="1304" y="557" fill="#fb7185" font-size="8" font-weight="600" text-anchor="middle">播报中唤醒</text>
+
+  <rect x="1262" y="634" width="84" height="19" rx="4" fill="#0f172a" stroke="#065f46" stroke-width="0.8"/>
+  <text x="1304" y="647" fill="#34d399" font-size="8" text-anchor="middle">重建后承接</text>
+
+  <!-- ==================== LAYER 7: FOOTER ==================== -->
+  <text x="840" y="754" fill="#64748b" font-size="9.5" text-anchor="middle">安全脱敏提示：全程密钥仅写入权限 0600 的 .env 文件，提交或共享代码前务必执行 ./scripts/sanitize-check.sh</text>
+
+  <!-- ==================== LAYER 8: TITLE BLOCK ==================== -->
+  <text x="32" y="42" fill="#ffffff" font-size="19.5" font-weight="700">XiaoAI Voice Hub · 从 0 到 1 部署路线图与双模式状态流转</text>
+  <text x="32" y="66" fill="#94a3b8" font-size="11">人机通用搭建指引：每个阶段均配备明确验收门禁  |  支持直接交由 AI Coding Agent 协作落地，或按文档手工 30 分钟部署上线</text>
+</svg>

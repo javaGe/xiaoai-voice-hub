@@ -13,11 +13,14 @@
 ---
 
 ## Stage 0 · 硬件确认与环境体检
-- **询问用户确认 4 件事**：
+- **询问用户确认 5 件事**：
   1. 音箱型号是否为 `OH2P` 且固件版本为 `1.62.2`（叮嘱**切勿升级固件**）。
   2. 本地刷机电脑操作系统（macOS Silicon / Intel / Windows）以及是否有一根支持数据传输的 Type-C 线（优先 USB-A 转 C）。
   3. 服务端部署环境（海外 Linux 服务器 SSH 别名 / 本地主机）及是否已有 Cloudflare Tunnel 或域名。
-  4. 是否已准备好 Google Gemini API Key（未申请则引导打开 `https://aistudio.google.com/app/apikey`）。
+  4. 计划启用的引擎组合：
+     - **完整双模式（推荐）**：模式 A（本地 SenseVoice STT + Hermes/OpenAI 兼容 Agent + Edge-TTS）+ 模式 B（Google Gemini Live）。
+     - **极简模式 B**：仅先用 Gemini Live（需 Google Gemini API Key，未申请则引导打开 `https://aistudio.google.com/app/apikey`）。
+  5. 是否需要启用语音点歌（`media.enabled: true`，需在服务器安装 `yt-dlp` 与 `ffmpeg`）。
 - **AI 自动执行**：
   - 运行 `./scripts/doctor.sh` 检查本机工具链。
   - macOS 缺少依赖时执行 `brew install libusb-compat squashfs`（无需强迫用户装 Docker，本机有 Node.js + Python3 + squashfs 即可打包）。
@@ -60,7 +63,9 @@
 - **AI 自动执行（目标 Linux 服务器）**：
   - 检查服务器 Go 1.24+ 环境与 Google Gemini API 连通性。
   - 编译并跑单测：`go test -race ./... && go build -o bin/voice-hub ./cmd/voice-hub`。
-  - 部署至 `/opt/xiaoai-voice-hub/`，生成 `config.yaml` 与 `.env`（`chmod 600`，`XIAOAI_WS_PASSWORD` 随机生成，`GEMINI_API_KEY` 留给用户填入或从安全渠道注入）。
+  - 部署至 `/opt/xiaoai-voice-hub/`，生成 `config.yaml` 与 `.env`（`chmod 600`，`XIAOAI_WS_PASSWORD` 随机生成，`AGENT_API_KEY` / `GEMINI_API_KEY` 等留给用户填入或从安全渠道注入）。
+  - 若启用模式 A（默认 `modular`），按 `deploy/sensevoice/README.md` 部署本地离线 SenseVoice Sidecar 并确认 `curl -s http://127.0.0.1:4401/health` 返回 `ok: true`。
+  - 若启用语音点歌（`media.enabled: true`），确认服务器已安装 `yt-dlp` 与 `ffmpeg`，并在 `.env` 配置 `XIAOAI_MEDIA_PUBLIC_URL=https://<子域名>` 与随机 `XIAOAI_MEDIA_CONTROL_TOKEN`。
   - 安装并启动 `deploy/systemd/xiaoai-voice-hub.service`。
 - **门禁**：`systemctl is-active xiaoai-voice-hub` 为 `active`，且本地 `curl -i http://127.0.0.1:4399/` 返回 `HTTP/1.1 401 Unauthorized`。
 
@@ -81,7 +86,7 @@
   - 确认 `/data/open-xiaoai/server.txt` 中是 **`-capture-backend=usock`**（带等号）。
 - **前台联调验收**：
   - 音箱播报欢迎语；服务端 `data/state.json` 显示 `speaker_connected: true`。
-  - 实测 5 项：喊「小爱同学」唤醒 → 连续多轮对话 → 问实时北京时间 → 长文播报中途喊「小爱同学」打断 → 说「再见」休眠并断开 Gemini。
+  - 实测 6 项：喊「小爱同学」唤醒 → 连续多轮对话 → 问实时北京时间 → 长文播报中途喊「小爱同学」打断 → 喊「切换语音模式 / 切回智能模式」验证双模式切换（若启用点歌顺手测「放一首歌 / 下一首 / 暂停」）→ 说「再见」休眠并断开 Gemini。
 - **设为开机自启**：
   - 写入 `/data/init.sh`（含 `sleep 10`）并执行 `/data/open-xiaoai/init.sh daemon && /data/open-xiaoai/init.sh status` 确认 `running`。
 - **最终收尾**：在仓库根目录运行 `./scripts/sanitize-check.sh` 确保未残留任何本地敏感凭证。

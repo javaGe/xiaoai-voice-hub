@@ -17,3 +17,6 @@
 | **长对话** | 连续聊满 10 分钟后突然卡死不理人 | Gemini Live 单连接 10 分钟硬上限断开时 `isAISpeaking` 未复位 | 本项目已启用 `SessionResumption` + `GoAway` 平滑续传 + `OnTurnAborted` 强制解禁麦克风 |
 | **时间播报** | 问北京时间总是慢 8 小时 | 实时模型内部时钟为 UTC | 本项目内置 `get_current_time` 工具直读服务器 `Asia/Shanghai` 时钟 |
 | **按需建连** | 唤醒后第一句话开头被吞掉几个字 | 惰性建连耗时 ~500ms 期间麦克风已在录音 | 本项目在建连阶段启用有界 FIFO 音频缓冲（`SessionManager`），连上后按序全量 flush |
+| **模式 A 识别** | 唤醒后无回复或报 STT 连接被拒 | 本地 SenseVoice Sidecar 未启动或端口非 `127.0.0.1:4401` | 按 `deploy/sensevoice/README.md` 启动服务并验证 `curl -s http://127.0.0.1:4401/health` |
+| **语音点歌** | 点歌提示检索失败或音箱无声 | 未安装 `yt-dlp`/`ffmpeg`，或 `.env` 未填 `XIAOAI_MEDIA_PUBLIC_URL` | 在服务端安装 `yt-dlp` 与 `ffmpeg`；确认 `XIAOAI_MEDIA_PUBLIC_URL` 为音箱可访问的 `https://<域名>`；机房 IP 遇 YouTube 验证可配置 `media.ytdlp.cookies_file` |
+| **媒体控制 API** | 本机脚本调用 `:4398` 返回 `401` 或无法绑定非回环 IP | 已设置 `XIAOAI_MEDIA_CONTROL_TOKEN` 或尝试将 `control_addr` 设为公网 IP | 请求头附带 `Authorization: Bearer <token>`；出于安全设计，`media.control_addr` 强制仅允许绑定回环地址 |

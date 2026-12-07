@@ -1,0 +1,442 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1720 950">
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap');
+    text {
+      font-family: 'JetBrains Mono', 'PingFang SC', 'Noto Sans SC', 'SF Mono', sans-serif;
+    }
+  </style>
+
+  <defs>
+    <!-- Subtle dark grid -->
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.6"/>
+    </pattern>
+
+    <!-- Colored arrowheads -->
+    <marker id="arrow-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee"/>
+    </marker>
+    <marker id="arrow-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#34d399"/>
+    </marker>
+    <marker id="arrow-amber" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrow-violet" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#a78bfa"/>
+    </marker>
+    <marker id="arrow-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#fb923c"/>
+    </marker>
+    <marker id="arrow-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185"/>
+    </marker>
+    <marker id="arrow-slate" markerWidth="9" markerHeight="6" refX="8" refY="3" orient="auto">
+      <polygon points="0 0, 9 3, 0 6" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <!-- ==================== LAYER 1: BACKGROUND & GRID ==================== -->
+  <rect width="100%" height="100%" fill="#0f172a"/>
+  <rect width="100%" height="100%" fill="url(#grid)"/>
+
+  <!-- ==================== LAYER 2: REGION BOUNDARIES ==================== -->
+  <!-- Region 1: Home LAN / XiaoAI Speaker -->
+  <rect x="30" y="96" width="306" height="588" rx="14" fill="rgba(8,51,68,0.12)" stroke="#22d3ee" stroke-width="1.2" stroke-dasharray="8,4"/>
+  <text x="46" y="118" fill="#22d3ee" font-size="11" font-weight="700">家庭局域网 · 小爱音箱 (open-xiaoai)</text>
+
+  <!-- Region 2: Cloudflare Tunnel Security Boundary -->
+  <rect x="438" y="130" width="228" height="528" rx="14" fill="rgba(120,53,15,0.10)" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="8,4"/>
+  <text x="454" y="152" fill="#fbbf24" font-size="11" font-weight="700">安全边界 · Cloudflare Tunnel</text>
+  <text x="454" y="170" fill="#94a3b8" font-size="9">零公网入站端口 · 复用单域名</text>
+
+  <!-- Region 3: Cloud Server -->
+  <rect x="768" y="96" width="572" height="588" rx="14" fill="rgba(6,78,59,0.12)" stroke="#34d399" stroke-width="1.2" stroke-dasharray="8,4"/>
+  <text x="786" y="118" fill="#34d399" font-size="11" font-weight="700">云服务器 · XiaoAI Voice Hub (Go) + 本机 AI 生态 (全 127.0.0.1 内环)</text>
+
+  <!-- Region 4: Pluggable Media Providers -->
+  <rect x="1436" y="130" width="254" height="528" rx="14" fill="rgba(76,29,149,0.12)" stroke="#a78bfa" stroke-width="1.2" stroke-dasharray="8,4"/>
+  <text x="1452" y="152" fill="#a78bfa" font-size="11" font-weight="700">可插拔音源层 (Providers)</text>
+  <text x="1452" y="170" fill="#94a3b8" font-size="9">按优先级自动回退 · 可扩展</text>
+
+  <!-- Bottom Pipeline Container -->
+  <rect x="30" y="706" width="1660" height="154" rx="12" fill="rgba(30,41,59,0.35)" stroke="#334155" stroke-width="1"/>
+  <text x="48" y="728" fill="#e2e8f0" font-size="11.5" font-weight="700">从「说出听歌指令」到「听到音乐 &amp; 自动连播下一首」端到端全链路闭环（脱敏示意）</text>
+
+  <!-- ==================== LAYER 3: CONNECTION ARROWS ==================== -->
+  <!-- R1 Internal -->
+  <line x1="183" y1="254" x2="183" y2="298" stroke="#22d3ee" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+  <line x1="138" y1="444" x2="138" y2="496" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5,3" marker-end="url(#arrow-amber)"/>
+  <line x1="228" y1="496" x2="228" y2="444" stroke="#a78bfa" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#arrow-violet)"/>
+
+  <!-- Gap 1: R1 <-> R2 -->
+  <!-- Uplink WSS -->
+  <path d="M 318,342 L 388,342 L 388,242 L 456,242" fill="none" stroke="#22d3ee" stroke-width="2.2" marker-end="url(#arrow-cyan)"/>
+  <!-- Downlink TTS + RPC -->
+  <path d="M 456,294 L 404,294 L 404,398 L 318,398" fill="none" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+  <!-- Downlink HTTPS Signed MP3 Stream -->
+  <path d="M 456,468 L 388,468 L 388,576 L 318,576" fill="none" stroke="#fb923c" stroke-width="2.4" marker-end="url(#arrow-orange)"/>
+
+  <!-- Gap 2: R2 <-> R3 -->
+  <!-- WSS Uplink to Gateway -->
+  <line x1="648" y1="224" x2="786" y2="224" stroke="#22d3ee" stroke-width="2.2" marker-end="url(#arrow-cyan)"/>
+  <!-- WSS Downlink from Gateway -->
+  <line x1="786" y1="286" x2="648" y2="286" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+  <!-- HTTPS MP3 Stream from StreamHandler -->
+  <line x1="786" y1="468" x2="648" y2="468" stroke="#fb923c" stroke-width="2.4" marker-end="url(#arrow-orange)"/>
+
+  <!-- R3 Internal Arrows -->
+  <!-- 3A Gateway -> 3D STT (16kHz PCM) -->
+  <line x1="1016" y1="168" x2="1092" y2="168" stroke="#22d3ee" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+  <!-- 3D TTS -> 3A Gateway (24kHz PCM) -->
+  <line x1="1092" y1="210" x2="1016" y2="210" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+  <!-- 3D STT -> 3E Agent (Text) -->
+  <line x1="1158" y1="234" x2="1158" y2="262" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#arrow-cyan)"/>
+  <!-- 3E Agent -> 3D TTS (Confirm Reply) -->
+  <line x1="1254" y1="262" x2="1254" y2="234" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <!-- 3E Agent -> 3F MediaManager via :4398 Bearer -->
+  <line x1="1254" y1="362" x2="1254" y2="420" stroke="#fb7185" stroke-width="2.2" marker-end="url(#arrow-rose)"/>
+  <!-- 3A Coordinator -> 3F MediaManager (Intercept / Wake Duck / Deferred Start) -->
+  <path d="M 952,356 L 952,380 L 1164,380 L 1164,420" fill="none" stroke="#fbbf24" stroke-width="1.9" stroke-dasharray="5,3" marker-end="url(#arrow-amber)"/>
+  <!-- 3F MediaManager -> 3A Coordinator (ubus play_url RPC) -->
+  <path d="M 1126,420 L 1126,400 L 900,400 L 900,356" fill="none" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+  <!-- 3F MediaManager -> 3B StreamHandler (Local MP3 file + Verify) -->
+  <line x1="1092" y1="472" x2="1016" y2="472" stroke="#fb923c" stroke-width="2.2" marker-end="url(#arrow-orange)"/>
+  <!-- 3C Control/Skill -> 3F MediaManager -->
+  <line x1="1016" y1="606" x2="1092" y2="606" stroke="#fb7185" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#arrow-rose)"/>
+
+  <!-- Gap 3: R3 MediaManager <-> R4 Providers -->
+  <!-- Query Bus -->
+  <path d="M 1322,516 L 1388,516 L 1388,246 L 1454,246" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arrow-violet)"/>
+  <path d="M 1388,424 L 1454,424" fill="none" stroke="#a78bfa" stroke-width="2" stroke-dasharray="5,3" marker-end="url(#arrow-violet)"/>
+  <path d="M 1388,516 L 1388,592 L 1454,592" fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arrow-slate)"/>
+  <!-- Audio Return (MP3 + Mix Queue) -->
+  <path d="M 1454,468 L 1322,468" fill="none" stroke="#fb923c" stroke-width="2.2" marker-end="url(#arrow-orange)"/>
+
+  <!-- Bottom 8-Step Pipeline Arrows -->
+  <line x1="234" y1="794" x2="250" y2="794" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="440" y1="794" x2="456" y2="794" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="646" y1="794" x2="662" y2="794" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="852" y1="794" x2="868" y2="794" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="1058" y1="794" x2="1074" y2="794" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="1264" y1="794" x2="1280" y2="794" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="1470" y1="794" x2="1486" y2="794" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+
+  <!-- ==================== LAYER 4 & 5: COMPONENT BOXES ==================== -->
+
+  <!-- ===== REGION 1 BOXES ===== -->
+  <!-- Box 1A: Wake & Mic -->
+  <rect x="48" y="138" width="270" height="116" rx="8" fill="#0f172a"/>
+  <rect x="48" y="138" width="270" height="116" rx="8" fill="rgba(8,51,68,0.45)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="183" y="162" fill="#e2e8f0" font-size="12" font-weight="700" text-anchor="middle">离线唤醒 &amp; 拾音 (mipns / usock)</text>
+  <text x="183" y="182" fill="#22d3ee" font-size="9.5" text-anchor="middle">「小爱同学，放一首晴天 / 放点轻音乐」</text>
+  <text x="183" y="201" fill="#94a3b8" font-size="9" text-anchor="middle">• 唤醒事件: kws + speech(Keyword) 去重</text>
+  <text x="183" y="218" fill="#94a3b8" font-size="9" text-anchor="middle">• 播歌中唤醒自动触发 player_wakeup 压低</text>
+  <text x="183" y="235" fill="#94a3b8" font-size="9" text-anchor="middle">• 采集 16kHz PCM 至 speech(End) 停顿</text>
+
+  <!-- Box 1B: open-xiaoai Client -->
+  <rect x="48" y="298" width="270" height="146" rx="8" fill="#0f172a"/>
+  <rect x="48" y="298" width="270" height="146" rx="8" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="183" y="322" fill="#e2e8f0" font-size="12" font-weight="700" text-anchor="middle">open-xiaoai 客户端 (音箱侧)</text>
+  <text x="183" y="342" fill="#34d399" font-size="9.5" text-anchor="middle">单条 WSS 长连接 · 25s 心跳保活</text>
+  <text x="183" y="362" fill="#cbd5e1" font-size="9" text-anchor="middle">• 上行: 16kHz 人声流 + playing 播放状态</text>
+  <text x="183" y="380" fill="#cbd5e1" font-size="9" text-anchor="middle">• 下行: 24kHz TTS 确认语 (ALSA 直接播报)</text>
+  <text x="183" y="398" fill="#cbd5e1" font-size="9" text-anchor="middle">• RPC: 执行 run_shell 调本机 ubus</text>
+  <text x="183" y="416" fill="#94a3b8" font-size="8.8" text-anchor="middle">• 播完确认语后休眠麦克风，防止音乐回声</text>
+
+  <!-- Box 1C: Native MediaPlayer -->
+  <rect x="48" y="496" width="270" height="168" rx="8" fill="#0f172a"/>
+  <rect x="48" y="496" width="270" height="168" rx="8" fill="rgba(251,146,60,0.22)" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="183" y="520" fill="#e2e8f0" font-size="12" font-weight="700" text-anchor="middle">原生媒体播放器 (ubus mediaplayer)</text>
+  <text x="183" y="540" fill="#fb923c" font-size="9.5" text-anchor="middle">硬件 MP3 解码 · 直出音箱喇叭</text>
+  <text x="183" y="560" fill="#cbd5e1" font-size="9" text-anchor="middle">• player_play_url 拉取 HTTPS 签名直链</text>
+  <text x="183" y="578" fill="#cbd5e1" font-size="9" text-anchor="middle">• 支持 HTTP Range 断点缓冲，跨网稳播</text>
+  <text x="183" y="596" fill="#cbd5e1" font-size="9" text-anchor="middle">• 播控: 暂停 / 恢复 / 停止 / 精确音量</text>
+  <text x="183" y="614" fill="#cbd5e1" font-size="9" text-anchor="middle">• 问答休眠后自动恢复背景音乐播放</text>
+  <text x="183" y="632" fill="#a78bfa" font-size="9" text-anchor="middle">• 歌曲结束上报 playing(Idle) 触发切歌</text>
+
+  <!-- ===== REGION 2 BOXES ===== -->
+  <!-- Box 2A: WSS Channel -->
+  <rect x="456" y="190" width="192" height="136" rx="8" fill="#0f172a"/>
+  <rect x="456" y="190" width="192" height="136" rx="8" fill="rgba(120,53,15,0.34)" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="552" y="213" fill="#fbbf24" font-size="11.5" font-weight="700" text-anchor="middle">WSS 语音控制通道</text>
+  <text x="552" y="232" fill="#e2e8f0" font-size="8.8" text-anchor="middle">wss://voice.example.com/</text>
+  <text x="552" y="252" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 强制 Basic Auth 鉴权</text>
+  <text x="552" y="270" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 转发至 127.0.0.1:4399</text>
+  <text x="552" y="288" fill="#94a3b8" font-size="8.5" text-anchor="middle">• 录音 / TTS / RPC 复用</text>
+  <text x="552" y="306" fill="#94a3b8" font-size="8.5" text-anchor="middle">• TLS 端到端加密</text>
+
+  <!-- Box 2B: Signed Stream Channel -->
+  <rect x="456" y="352" width="192" height="162" rx="8" fill="#0f172a"/>
+  <rect x="456" y="352" width="192" height="162" rx="8" fill="rgba(251,146,60,0.22)" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="552" y="375" fill="#fb923c" font-size="11.5" font-weight="700" text-anchor="middle">签名音频流通道</text>
+  <text x="552" y="394" fill="#e2e8f0" font-size="8.5" text-anchor="middle">/media/stream/{id}.mp3</text>
+  <text x="552" y="414" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 校验 ?exp=&amp;sig=HMAC</text>
+  <text x="552" y="432" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 短时有效 (默认 30 分钟)</text>
+  <text x="552" y="450" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 无签名/过期一律 403</text>
+  <text x="552" y="468" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 音箱免登录直拉音频</text>
+  <text x="552" y="486" fill="#94a3b8" font-size="8.5" text-anchor="middle">• 支持 HTTP Range 流式播放</text>
+
+  <!-- Box 2C: Security Boundary Redline -->
+  <rect x="456" y="538" width="192" height="100" rx="8" fill="#0f172a"/>
+  <rect x="456" y="538" width="192" height="100" rx="8" fill="rgba(136,19,55,0.38)" stroke="#fb7185" stroke-width="1.4"/>
+  <text x="552" y="560" fill="#fb7185" font-size="11" font-weight="700" text-anchor="middle">最小暴露安全红线</text>
+  <text x="552" y="580" fill="#cbd5e1" font-size="8.6" text-anchor="middle">✗ 控制口 :4398 不接入隧道</text>
+  <text x="552" y="598" fill="#cbd5e1" font-size="8.6" text-anchor="middle">✗ 曲库目录 / Cookies 不可达</text>
+  <text x="552" y="616" fill="#cbd5e1" font-size="8.6" text-anchor="middle">✗ 禁止暴露公网管理后台</text>
+
+  <!-- ===== REGION 3 BOXES ===== -->
+  <!-- Box 3A: Gateway & Coordinator -->
+  <rect x="786" y="138" width="230" height="218" rx="8" fill="#0f172a"/>
+  <rect x="786" y="138" width="230" height="218" rx="8" fill="rgba(6,78,59,0.42)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="901" y="160" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle">Gateway &amp; Coordinator</text>
+  <text x="901" y="177" fill="#34d399" font-size="8.8" text-anchor="middle">127.0.0.1:4399 · 对话状态机</text>
+  <text x="901" y="198" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 1.0x AudioPacer 节流 (≤8KB)</text>
+  <text x="901" y="216" fill="#fbbf24" font-size="8.8" font-weight="600" text-anchor="middle">• 高频播控零延迟直截 (不走LLM):</text>
+  <text x="901" y="233" fill="#94a3b8" font-size="8.4" text-anchor="middle">下一首/上一首/暂停/继续/停止</text>
+  <text x="901" y="249" fill="#94a3b8" font-size="8.4" text-anchor="middle">大声点/小声点/音量XX/循环模式</text>
+  <text x="901" y="270" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• TTS 协同: 播完确认语再起播</text>
+  <text x="901" y="288" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 起播自动休眠麦克风防回声</text>
+  <text x="901" y="306" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 转发音箱 playing 状态事件</text>
+  <text x="901" y="324" fill="#94a3b8" font-size="8.4" text-anchor="middle">• 唤醒压低背景音，闲置自动恢复</text>
+
+  <!-- Box 3D: Local STT + TTS -->
+  <rect x="1092" y="138" width="230" height="96" rx="8" fill="#0f172a"/>
+  <rect x="1092" y="138" width="230" height="96" rx="8" fill="rgba(8,51,68,0.42)" stroke="#22d3ee" stroke-width="1.4"/>
+  <text x="1207" y="160" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle">本地 STT &amp; TTS Sidecar</text>
+  <text x="1207" y="177" fill="#22d3ee" font-size="8.8" text-anchor="middle">127.0.0.1:4401 (仅本机)</text>
+  <text x="1207" y="197" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• STT: SenseVoice (~200ms 识别)</text>
+  <text x="1207" y="215" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• TTS: 24kHz 流式语音确认播报</text>
+
+  <!-- Box 3E: AI Agent -->
+  <rect x="1092" y="262" width="230" height="100" rx="8" fill="#0f172a"/>
+  <rect x="1092" y="262" width="230" height="100" rx="8" fill="rgba(76,29,149,0.42)" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="1207" y="283" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle">AI Agent 意图编排</text>
+  <text x="1207" y="300" fill="#a78bfa" font-size="8.8" text-anchor="middle">127.0.0.1:8642 (低权限独立用户)</text>
+  <text x="1207" y="319" fill="#cbd5e1" font-size="8.7" text-anchor="middle">• 单曲点歌附带 5~8 首相似曲目</text>
+  <text x="1207" y="336" fill="#cbd5e1" font-size="8.7" text-anchor="middle">• 模糊点歌直接编排 8~10 首清单</text>
+  <text x="1207" y="353" fill="#94a3b8" font-size="8.4" text-anchor="middle">• 调本机 :4398 /api/media/* (defer)</text>
+
+  <!-- Box 3B: StreamHandler -->
+  <rect x="786" y="420" width="230" height="114" rx="8" fill="#0f172a"/>
+  <rect x="786" y="420" width="230" height="114" rx="8" fill="rgba(251,146,60,0.22)" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="901" y="443" fill="#fb923c" font-size="11.5" font-weight="700" text-anchor="middle">签名流端点 (StreamHandler)</text>
+  <text x="901" y="461" fill="#e2e8f0" font-size="8.8" text-anchor="middle">挂载于 :4399/media/stream/</text>
+  <text x="901" y="481" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 常数时间验签 HMAC-SHA256</text>
+  <text x="901" y="499" fill="#cbd5e1" font-size="8.8" text-anchor="middle">• 仅放行已登记 TrackID 映射文件</text>
+  <text x="901" y="517" fill="#94a3b8" font-size="8.5" text-anchor="middle">• http.ServeContent 原生 Range</text>
+
+  <!-- Box 3C: Loopback Control API & Shared Skill -->
+  <rect x="786" y="556" width="230" height="110" rx="8" fill="#0f172a"/>
+  <rect x="786" y="556" width="230" height="110" rx="8" fill="rgba(136,19,55,0.34)" stroke="#fb7185" stroke-width="1.4"/>
+  <text x="901" y="578" fill="#fb7185" font-size="11" font-weight="700" text-anchor="middle">本机控制口 &amp; 共享技能</text>
+  <text x="901" y="596" fill="#e2e8f0" font-size="8.8" text-anchor="middle">127.0.0.1:4398 (强校验仅回环)</text>
+  <text x="901" y="615" fill="#cbd5e1" font-size="8.7" text-anchor="middle">• 随机 Bearer Token (0600 隔离)</text>
+  <text x="901" y="632" fill="#cbd5e1" font-size="8.7" text-anchor="middle">• URL 严格防 Shell/JSON 注入</text>
+  <text x="901" y="649" fill="#94a3b8" font-size="8.5" text-anchor="middle">• 共享 speaker_media (双模式通用)</text>
+
+  <!-- Box 3F: MediaManager & RollingCache -->
+  <rect x="1092" y="420" width="230" height="246" rx="8" fill="#0f172a"/>
+  <rect x="1092" y="420" width="230" height="246" rx="8" fill="rgba(6,78,59,0.46)" stroke="#34d399" stroke-width="1.6"/>
+  <text x="1207" y="443" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="middle">MediaManager &amp; 滚动缓存</text>
+  <text x="1207" y="461" fill="#34d399" font-size="8.8" text-anchor="middle">核心播放调度引擎 (internal/media)</text>
+  <text x="1207" y="483" fill="#fbbf24" font-size="8.8" font-weight="600" text-anchor="middle">• 双层播放队列:</text>
+  <text x="1207" y="500" fill="#cbd5e1" font-size="8.6" text-anchor="middle">userQueue (点播) &gt; autoQueue (电台)</text>
+  <text x="1207" y="520" fill="#fbbf24" font-size="8.8" font-weight="600" text-anchor="middle">• 后台预缓 + 滚动即删:</text>
+  <text x="1207" y="537" fill="#cbd5e1" font-size="8.6" text-anchor="middle">提前下好下一首 · 播完立刻删旧曲</text>
+  <text x="1207" y="553" fill="#94a3b8" font-size="8.4" text-anchor="middle">硬上限 64MB · 常驻仅占 ~10-15MB</text>
+  <text x="1207" y="574" fill="#fbbf24" font-size="8.8" font-weight="600" text-anchor="middle">• 双保险自动切歌:</text>
+  <text x="1207" y="591" fill="#cbd5e1" font-size="8.6" text-anchor="middle">① 音箱 Idle 事件  ② 时长 Watchdog</text>
+  <text x="1207" y="611" fill="#fbbf24" font-size="8.8" font-weight="600" text-anchor="middle">• 自动电台续播:</text>
+  <text x="1207" y="628" fill="#cbd5e1" font-size="8.6" text-anchor="middle">队列 ≤2 首自动补货相似曲目</text>
+  <text x="1207" y="649" fill="#94a3b8" font-size="8.4" text-anchor="middle">• 并发锁保护 + 失败自动跳下一首</text>
+
+  <!-- ===== REGION 4 BOXES ===== -->
+  <!-- Box 4A: Local Provider -->
+  <rect x="1454" y="192" width="218" height="108" rx="8" fill="#0f172a"/>
+  <rect x="1454" y="192" width="218" height="108" rx="8" fill="rgba(6,78,59,0.38)" stroke="#34d399" stroke-width="1.4"/>
+  <text x="1563" y="215" fill="#34d399" font-size="11" font-weight="700" text-anchor="middle">① 本地曲库 / 有声书</text>
+  <text x="1563" y="233" fill="#e2e8f0" font-size="8.6" text-anchor="middle">LocalProvider (可选配置)</text>
+  <text x="1563" y="253" fill="#cbd5e1" font-size="8.6" text-anchor="middle">• MP3 / FLAC / M4A / WAV</text>
+  <text x="1563" y="270" fill="#cbd5e1" font-size="8.6" text-anchor="middle">• 命中优先直出，零外网延迟</text>
+  <text x="1563" y="287" fill="#94a3b8" font-size="8.4" text-anchor="middle">• 原始文件不会被自动清理</text>
+
+  <!-- Box 4B: yt-dlp + Deno + FFmpeg -->
+  <rect x="1454" y="324" width="218" height="192" rx="8" fill="#0f172a"/>
+  <rect x="1454" y="324" width="218" height="192" rx="8" fill="rgba(76,29,149,0.44)" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="1563" y="347" fill="#a78bfa" font-size="11" font-weight="700" text-anchor="middle">② 在线检索转码引擎</text>
+  <text x="1563" y="365" fill="#e2e8f0" font-size="8.6" text-anchor="middle">yt-dlp + Deno + FFmpeg</text>
+  <text x="1563" y="386" fill="#cbd5e1" font-size="8.7" text-anchor="middle">• 主源: YouTube (小号 Cookies)</text>
+  <text x="1563" y="404" fill="#cbd5e1" font-size="8.7" text-anchor="middle">• 兜底: SoundCloud / Bilibili</text>
+  <text x="1563" y="422" fill="#cbd5e1" font-size="8.7" text-anchor="middle">• Deno 解签名 · FFmpeg 转码</text>
+  <text x="1563" y="440" fill="#fb923c" font-size="8.7" text-anchor="middle">• 统一 128k MP3 (单曲 ≤30MB)</text>
+  <text x="1563" y="458" fill="#cbd5e1" font-size="8.7" text-anchor="middle">• YouTube Mix 拉取相似推荐</text>
+  <text x="1563" y="476" fill="#94a3b8" font-size="8.4" text-anchor="middle">• 单并发低频抓取 · 0600 凭据</text>
+  <text x="1563" y="494" fill="#94a3b8" font-size="8.4" text-anchor="middle">• 超时保护 (默认 45s)</text>
+
+  <!-- Box 4C: External HTTP Provider -->
+  <rect x="1454" y="540" width="218" height="100" rx="8" fill="#0f172a"/>
+  <rect x="1454" y="540" width="218" height="100" rx="8" fill="rgba(30,41,59,0.55)" stroke="#94a3b8" stroke-width="1.3"/>
+  <text x="1563" y="563" fill="#cbd5e1" font-size="11" font-weight="700" text-anchor="middle">③ 外部 HTTP 音源</text>
+  <text x="1563" y="581" fill="#94a3b8" font-size="8.6" text-anchor="middle">ExternalHTTPProvider (可选)</text>
+  <text x="1563" y="601" fill="#cbd5e1" font-size="8.6" text-anchor="middle">• 兼容标准音乐聚合 HTTP 接口</text>
+  <text x="1563" y="619" fill="#94a3b8" font-size="8.4" text-anchor="middle">• /api/music/search &amp; /url</text>
+
+  <!-- ===== BOTTOM 8-STEP PIPELINE CARDS ===== -->
+  <!-- Step 1 -->
+  <rect x="44" y="744" width="190" height="100" rx="7" fill="#0f172a"/>
+  <rect x="44" y="744" width="190" height="100" rx="7" fill="rgba(8,51,68,0.42)" stroke="#22d3ee" stroke-width="1.2"/>
+  <text x="139" y="766" fill="#22d3ee" font-size="10.5" font-weight="700" text-anchor="middle">① 唤醒说听歌指令</text>
+  <text x="139" y="786" fill="#cbd5e1" font-size="8.8" text-anchor="middle">喊「小爱同学，放晴天」</text>
+  <text x="139" y="803" fill="#94a3b8" font-size="8.5" text-anchor="middle">播歌中唤醒先压低背景音</text>
+  <text x="139" y="820" fill="#94a3b8" font-size="8.5" text-anchor="middle">16kHz PCM 经 WSS 上行</text>
+
+  <!-- Step 2 -->
+  <rect x="250" y="744" width="190" height="100" rx="7" fill="#0f172a"/>
+  <rect x="250" y="744" width="190" height="100" rx="7" fill="rgba(8,51,68,0.42)" stroke="#22d3ee" stroke-width="1.2"/>
+  <text x="345" y="766" fill="#22d3ee" font-size="10.5" font-weight="700" text-anchor="middle">② 本地识别 + 直截分流</text>
+  <text x="345" y="786" fill="#cbd5e1" font-size="8.8" text-anchor="middle">SenseVoice 本地转文本</text>
+  <text x="345" y="803" fill="#fbbf24" font-size="8.5" text-anchor="middle">切歌/暂停/音量 → 毫秒直截</text>
+  <text x="345" y="820" fill="#94a3b8" font-size="8.5" text-anchor="middle">点歌/歌单请求 → 交 Agent</text>
+
+  <!-- Step 3 -->
+  <rect x="456" y="744" width="190" height="100" rx="7" fill="#0f172a"/>
+  <rect x="456" y="744" width="190" height="100" rx="7" fill="rgba(76,29,149,0.42)" stroke="#a78bfa" stroke-width="1.2"/>
+  <text x="551" y="766" fill="#a78bfa" font-size="10.5" font-weight="700" text-anchor="middle">③ Agent 编排点歌</text>
+  <text x="551" y="786" fill="#cbd5e1" font-size="8.8" text-anchor="middle">解析单曲或挑选 8~10 首</text>
+  <text x="551" y="803" fill="#94a3b8" font-size="8.5" text-anchor="middle">附带 5~8 首 seed_tracks</text>
+  <text x="551" y="820" fill="#fb7185" font-size="8.5" text-anchor="middle">令牌调本机 :4398 (defer)</text>
+
+  <!-- Step 4 -->
+  <rect x="662" y="744" width="190" height="100" rx="7" fill="#0f172a"/>
+  <rect x="662" y="744" width="190" height="100" rx="7" fill="rgba(76,29,149,0.42)" stroke="#a78bfa" stroke-width="1.2"/>
+  <text x="757" y="766" fill="#a78bfa" font-size="10.5" font-weight="700" text-anchor="middle">④ 后台检索转码</text>
+  <text x="757" y="786" fill="#cbd5e1" font-size="8.8" text-anchor="middle">按序查本地 / YT / 兜底源</text>
+  <text x="757" y="803" fill="#94a3b8" font-size="8.5" text-anchor="middle">Deno 解签 + FFmpeg 转 MP3</text>
+  <text x="757" y="820" fill="#94a3b8" font-size="8.5" text-anchor="middle">写入滚动临时缓存 (≤30MB)</text>
+
+  <!-- Step 5 -->
+  <rect x="868" y="744" width="190" height="100" rx="7" fill="#0f172a"/>
+  <rect x="868" y="744" width="190" height="100" rx="7" fill="rgba(6,78,59,0.42)" stroke="#34d399" stroke-width="1.2"/>
+  <text x="963" y="766" fill="#34d399" font-size="10.5" font-weight="700" text-anchor="middle">⑤ 语音确认防撞车</text>
+  <text x="963" y="786" fill="#cbd5e1" font-size="8.8" text-anchor="middle">并行合成「马上为你播放」</text>
+  <text x="963" y="803" fill="#94a3b8" font-size="8.5" text-anchor="middle">1.0x AudioPacer 流式播报</text>
+  <text x="963" y="820" fill="#94a3b8" font-size="8.5" text-anchor="middle">确认语说完即休眠麦克风</text>
+
+  <!-- Step 6 -->
+  <rect x="1074" y="744" width="190" height="100" rx="7" fill="#0f172a"/>
+  <rect x="1074" y="744" width="190" height="100" rx="7" fill="rgba(120,53,15,0.34)" stroke="#fbbf24" stroke-width="1.2"/>
+  <text x="1169" y="766" fill="#fbbf24" font-size="10.5" font-weight="700" text-anchor="middle">⑥ 签发短链下发 RPC</text>
+  <text x="1169" y="786" fill="#cbd5e1" font-size="8.8" text-anchor="middle">生成 30m HMAC 签名 URL</text>
+  <text x="1169" y="803" fill="#94a3b8" font-size="8.5" text-anchor="middle">严格通过 URL 防注入校验</text>
+  <text x="1169" y="820" fill="#94a3b8" font-size="8.5" text-anchor="middle">下发 ubus player_play_url</text>
+
+  <!-- Step 7 -->
+  <rect x="1280" y="744" width="190" height="100" rx="7" fill="#0f172a"/>
+  <rect x="1280" y="744" width="190" height="100" rx="7" fill="rgba(251,146,60,0.24)" stroke="#fb923c" stroke-width="1.2"/>
+  <text x="1375" y="766" fill="#fb923c" font-size="10.5" font-weight="700" text-anchor="middle">⑦ 音箱拉流硬件放音</text>
+  <text x="1375" y="786" fill="#cbd5e1" font-size="8.8" text-anchor="middle">经 Tunnel 验签直拉 MP3</text>
+  <text x="1375" y="803" fill="#94a3b8" font-size="8.5" text-anchor="middle">HTTP Range 缓冲不卡顿</text>
+  <text x="1375" y="820" fill="#94a3b8" font-size="8.5" text-anchor="middle">128k 音乐从音箱清脆响起</text>
+
+  <!-- Step 8 -->
+  <rect x="1486" y="744" width="190" height="100" rx="7" fill="#0f172a"/>
+  <rect x="1486" y="744" width="190" height="100" rx="7" fill="rgba(59,130,246,0.28)" stroke="#60a5fa" stroke-width="1.2"/>
+  <text x="1581" y="766" fill="#60a5fa" font-size="10.5" font-weight="700" text-anchor="middle">⑧ 预缓连播 + 播完即删</text>
+  <text x="1581" y="786" fill="#cbd5e1" font-size="8.8" text-anchor="middle">后台预缓下一首零等待</text>
+  <text x="1581" y="803" fill="#94a3b8" font-size="8.5" text-anchor="middle">Idle + Watchdog 自动切歌</text>
+  <text x="1581" y="820" fill="#94a3b8" font-size="8.5" text-anchor="middle">立刻删旧曲 + Mix 补电台</text>
+
+  <!-- ==================== LAYER 6: ARROW LABELS (CLEAN PILL BACKGROUNDS) ==================== -->
+  <!-- R1 Internal -->
+  <rect x="129" y="266" width="108" height="18" rx="4" fill="#0f172a"/>
+  <text x="183" y="278" fill="#22d3ee" font-size="8.3" font-weight="600" text-anchor="middle">① 16kHz PCM + kws</text>
+
+  <rect x="74" y="460" width="84" height="18" rx="4" fill="#0f172a"/>
+  <text x="116" y="472" fill="#fbbf24" font-size="8.2" font-weight="600" text-anchor="middle">⑥ ubus 播控</text>
+
+  <rect x="208" y="460" width="84" height="18" rx="4" fill="#0f172a"/>
+  <text x="250" y="472" fill="#a78bfa" font-size="8.2" font-weight="600" text-anchor="middle">⑧ Idle 事件</text>
+
+  <!-- Gap 1 Labels -->
+  <rect x="342" y="232" width="90" height="20" rx="4" fill="#0f172a" stroke="#164e63" stroke-width="0.8"/>
+  <text x="387" y="245" fill="#22d3ee" font-size="8.3" font-weight="600" text-anchor="middle">① WSS 上行</text>
+
+  <rect x="342" y="388" width="90" height="20" rx="4" fill="#0f172a" stroke="#065f46" stroke-width="0.8"/>
+  <text x="387" y="401" fill="#34d399" font-size="8.3" font-weight="600" text-anchor="middle">⑤⑥ TTS/RPC</text>
+
+  <rect x="340" y="566" width="94" height="20" rx="4" fill="#0f172a" stroke="#9a3412" stroke-width="0.8"/>
+  <text x="387" y="579" fill="#fb923c" font-size="8.3" font-weight="600" text-anchor="middle">⑦ HTTPS 拉流</text>
+
+  <!-- Gap 2 Labels -->
+  <rect x="674" y="214" width="86" height="20" rx="4" fill="#0f172a" stroke="#164e63" stroke-width="0.8"/>
+  <text x="717" y="227" fill="#22d3ee" font-size="8.3" font-weight="600" text-anchor="middle">录音 + 事件</text>
+
+  <rect x="674" y="276" width="86" height="20" rx="4" fill="#0f172a" stroke="#065f46" stroke-width="0.8"/>
+  <text x="717" y="289" fill="#34d399" font-size="8.3" font-weight="600" text-anchor="middle">TTS + RPC</text>
+
+  <rect x="671" y="458" width="92" height="20" rx="4" fill="#0f172a" stroke="#9a3412" stroke-width="0.8"/>
+  <text x="717" y="471" fill="#fb923c" font-size="8.3" font-weight="600" text-anchor="middle">MP3 签名流</text>
+
+  <!-- R3 Internal Labels -->
+  <rect x="1024" y="159" width="60" height="17" rx="4" fill="#0f172a"/>
+  <text x="1054" y="171" fill="#22d3ee" font-size="8" font-weight="600" text-anchor="middle">② 识别</text>
+
+  <rect x="1024" y="201" width="60" height="17" rx="4" fill="#0f172a"/>
+  <text x="1054" y="213" fill="#34d399" font-size="8" font-weight="600" text-anchor="middle">⑤ 合成</text>
+
+  <rect x="1126" y="239" width="64" height="16" rx="3" fill="#0f172a"/>
+  <text x="1158" y="250" fill="#22d3ee" font-size="7.8" text-anchor="middle">点歌文本</text>
+
+  <rect x="1224" y="239" width="60" height="16" rx="3" fill="#0f172a"/>
+  <text x="1254" y="250" fill="#34d399" font-size="7.8" text-anchor="middle">确认语</text>
+
+  <rect x="1202" y="381" width="104" height="18" rx="4" fill="#0f172a" stroke="#881337" stroke-width="0.8"/>
+  <text x="1254" y="393" fill="#fb7185" font-size="8" font-weight="600" text-anchor="middle">③ :4398 令牌调用</text>
+
+  <rect x="1000" y="371" width="108" height="17" rx="4" fill="#0f172a"/>
+  <text x="1054" y="383" fill="#fbbf24" font-size="7.9" font-weight="600" text-anchor="middle">直截 / 唤醒 / 起播</text>
+
+  <rect x="916" y="391" width="96" height="17" rx="4" fill="#0f172a"/>
+  <text x="964" y="403" fill="#34d399" font-size="7.9" font-weight="600" text-anchor="middle">⑥ 签链 + RPC</text>
+
+  <rect x="1022" y="463" width="64" height="17" rx="4" fill="#0f172a"/>
+  <text x="1054" y="475" fill="#fb923c" font-size="7.9" font-weight="600" text-anchor="middle">读缓存流</text>
+
+  <rect x="1024" y="597" width="60" height="17" rx="4" fill="#0f172a"/>
+  <text x="1054" y="609" fill="#fb7185" font-size="7.9" text-anchor="middle">鉴权/技能</text>
+
+  <!-- Gap 3 Labels -->
+  <rect x="1345" y="414" width="86" height="19" rx="4" fill="#0f172a" stroke="#4c1d95" stroke-width="0.8"/>
+  <text x="1388" y="427" fill="#a78bfa" font-size="8" font-weight="600" text-anchor="middle">④ 检索 / Mix</text>
+
+  <rect x="1345" y="458" width="86" height="19" rx="4" fill="#0f172a" stroke="#9a3412" stroke-width="0.8"/>
+  <text x="1388" y="471" fill="#fb923c" font-size="8" font-weight="600" text-anchor="middle">128k MP3</text>
+
+  <!-- ==================== LAYER 7: LEGEND ==================== -->
+  <g transform="translate(190, 882)">
+    <rect x="0" y="0" width="1340" height="40" rx="8" fill="rgba(15,23,42,0.88)" stroke="#1e293b" stroke-width="1"/>
+
+    <line x1="34" y1="20" x2="70" y2="20" stroke="#22d3ee" stroke-width="2.2" marker-end="url(#arrow-cyan)"/>
+    <text x="80" y="24" fill="#cbd5e1" font-size="10">上行语音 / 文本识别</text>
+
+    <line x1="246" y1="20" x2="282" y2="20" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <text x="292" y="24" fill="#cbd5e1" font-size="10">下行 TTS 确认 / RPC 指令</text>
+
+    <line x1="482" y1="20" x2="518" y2="20" stroke="#fb923c" stroke-width="2.4" marker-end="url(#arrow-orange)"/>
+    <text x="528" y="24" fill="#cbd5e1" font-size="10">HMAC 签名 MP3 音频流</text>
+
+    <line x1="710" y1="20" x2="746" y2="20" stroke="#fbbf24" stroke-width="1.9" stroke-dasharray="5,3" marker-end="url(#arrow-amber)"/>
+    <text x="756" y="24" fill="#cbd5e1" font-size="10">播控直截 / 唤醒压低 / 协同</text>
+
+    <line x1="958" y1="20" x2="994" y2="20" stroke="#a78bfa" stroke-width="1.9" stroke-dasharray="5,3" marker-end="url(#arrow-violet)"/>
+    <text x="1004" y="24" fill="#cbd5e1" font-size="10">音源检索 / Mix 电台补货</text>
+
+    <line x1="1186" y1="20" x2="1222" y2="20" stroke="#fb7185" stroke-width="1.9" marker-end="url(#arrow-rose)"/>
+    <text x="1232" y="24" fill="#cbd5e1" font-size="10">回环令牌控制口</text>
+  </g>
+
+  <!-- ==================== LAYER 8: TITLE BLOCK ==================== -->
+  <text x="32" y="42" fill="#ffffff" font-size="19.5" font-weight="700">XiaoAI Voice Hub · 语音点歌与流媒体播放系统架构及全链路图</text>
+  <text x="32" y="66" fill="#94a3b8" font-size="11">语音入口: 离线唤醒 + 高频播控零延迟直截  |  大脑: 本地 SenseVoice + AI Agent 编排  |  音源: 可插拔滚动缓存(播完即删)  |  安全: 零公网端口 + 回环令牌 + 短时 HMAC 签名流</text>
+</svg>
