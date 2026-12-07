@@ -30,6 +30,10 @@ const (
 	defaultTargetLUFS = -14.0
 	minLoudnessGainDB = -12.0
 	maxLoudnessGainDB = 14.0
+
+	longAudioThresholdSec = 900
+	speechBitrateKbps     = 64
+	longAudioTimeout      = 240 * time.Second
 )
 
 type YtDlpProvider struct {
@@ -298,7 +302,11 @@ func (p *YtDlpProvider) downloadAndTranscode(
 		}
 	}
 
-	dlCtx, cancelDL := context.WithTimeout(ctx, timeout)
+	dlTimeout := timeout
+	if (durationSec > longAudioThresholdSec || wantsLongQuery(strings.ToLower(originalQuery)) || isAllowedDirectVideoURL(originalQuery)) && dlTimeout < longAudioTimeout {
+		dlTimeout = longAudioTimeout
+	}
+	dlCtx, cancelDL := context.WithTimeout(ctx, dlTimeout)
 	defer cancelDL()
 
 	tempKey := entryID
@@ -312,7 +320,7 @@ func (p *YtDlpProvider) downloadAndTranscode(
 
 	maxMB := p.maxFileMB
 	if maxMB <= 0 {
-		maxMB = 30
+		maxMB = 150
 	}
 
 	dlArgs := p.baseArgs()
@@ -362,7 +370,7 @@ func (p *YtDlpProvider) downloadAndTranscode(
 		return nil, err
 	}
 
-	if err := p.transcodeToMP3(dlCtx, rawFile, tmpOutMP3); err != nil {
+	if err := p.transcodeToMP3(dlCtx, rawFile, tmpOutMP3, durationSec); err != nil {
 		return nil, err
 	}
 
@@ -394,20 +402,34 @@ func (p *YtDlpProvider) downloadAndTranscode(
 	}, nil
 }
 
-func (p *YtDlpProvider) transcodeToMP3(ctx context.Context, inputPath, outputPath string) error {
+func encodeProfileForDuration(baseBitrateKbps, durationSec int) (channels int, bitrateKbps int, isLongSpeech bool) {
+	if baseBitrateKbps <= 0 {
+		baseBitrateKbps = 128
+	}
+	if durationSec > longAudioThresholdSec {
+		bitrate := baseBitrateKbps
+		if bitrate > speechBitrateKbps {
+			bitrate = speechBitrateKbps
+		}
+		return 1, bitrate, true
+	}
+	return 2, baseBitrateKbps, false
+}
+
+func (p *YtDlpProvider) transcodeToMP3(ctx context.Context, inputPath, outputPath string, durationSec int) error {
 	ffmpegBin := strings.TrimSpace(p.cfg.FFmpegBinary)
 	if ffmpegBin == "" {
 		ffmpegBin = "ffmpeg"
 	}
-	bitrate := p.bitrateKbps
-	if bitrate <= 0 {
-		bitrate = 128
+	channels, bitrate, isLongSpeech := encodeProfileForDuration(p.bitrateKbps, durationSec)
+	if isLongSpeech {
+		log.Printf("🎙️ [Media] 长音频语音优化转码 (duration=%ds → %dch %dkbps)", durationSec, channels, bitrate)
 	}
 
 	var filterExpr string
 	if p.normalizeLoudness {
 		target := p.effectiveTargetLUFS()
-		measured, err := measureIntegratedLUFS(ctx, ffmpegBin, inputPath)
+		measured, err := measureIntegratedLUFS(ctx, ffmpegBin, inputPath, isLongSpeech)
 		if err == nil {
 			gainDB := computeLoudnessGainDB(measured, target)
 			filterExpr = fmt.Sprintf("volume=%.2fdB,alimiter=limit=0.95:attack=5:release=50", gainDB)
@@ -429,7 +451,7 @@ func (p *YtDlpProvider) transcodeToMP3(ctx context.Context, inputPath, outputPat
 	}
 	args = append(args,
 		"-ar", "44100",
-		"-ac", "2",
+		"-ac", strconv.Itoa(channels),
 		"-b:a", fmt.Sprintf("%dk", bitrate),
 		outputPath,
 	)
@@ -450,15 +472,21 @@ func (p *YtDlpProvider) transcodeToMP3(ctx context.Context, inputPath, outputPat
 	return nil
 }
 
-func measureIntegratedLUFS(ctx context.Context, ffmpegBin, inputPath string) (float64, error) {
-	cmd := exec.CommandContext(ctx, ffmpegBin,
+func measureIntegratedLUFS(ctx context.Context, ffmpegBin, inputPath string, sampleWindow bool) (float64, error) {
+	args := []string{
 		"-hide_banner",
 		"-nostats",
+	}
+	if sampleWindow {
+		args = append(args, "-ss", "60", "-t", "180")
+	}
+	args = append(args,
 		"-i", inputPath,
 		"-af", "ebur128=framelog=quiet",
 		"-f", "null",
 		"-",
 	)
+	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -553,10 +581,8 @@ func selectBestSearchEntry(entries []ytdlpEntry, query string) ytdlpEntry {
 		return entries[0]
 	}
 	lowerQuery := strings.ToLower(strings.TrimSpace(query))
-	wantsLong := containsAnySubstr(lowerQuery, []string{
-		"合集", "串烧", "完整专辑", "全集", "故事", "相声", "评书", "播客", "有声书", "小说",
-		"小时", "hour", "mix", "medley", "podcast", "audiobook", "full album", "playlist", "白噪音", "助眠",
-	})
+	wantsLong := wantsLongQuery(lowerQuery)
+	podcastMode := isPodcastQuery(lowerQuery)
 	tokens := strings.Fields(lowerQuery)
 
 	bestIdx := 0
@@ -572,6 +598,12 @@ func selectBestSearchEntry(entries []ytdlpEntry, query string) ytdlpEntry {
 		if entry.Duration > 0 {
 			if entry.Duration < 45 {
 				score -= 50
+			} else if podcastMode {
+				if entry.Duration < 120 {
+					score -= 40
+				} else if entry.Duration >= 300 {
+					score += 12
+				}
 			} else if !wantsLong {
 				if entry.Duration > 1800 {
 					score -= 120
@@ -596,6 +628,18 @@ func selectBestSearchEntry(entries []ytdlpEntry, query string) ytdlpEntry {
 		if (strings.Contains(lowerTitle, " live") || strings.Contains(lowerTitle, "live ") || strings.Contains(lowerTitle, "现场")) &&
 			!strings.Contains(lowerQuery, "live") && !strings.Contains(lowerQuery, "现场") && !strings.Contains(lowerQuery, "演唱会") {
 			score -= 15
+		}
+		if podcastMode {
+			for _, clipKW := range []string{
+				"clips", "clip", "highlight", "highlights", "snippet", "preview", "切片",
+			} {
+				if strings.Contains(lowerTitle, clipKW) && !strings.Contains(lowerQuery, clipKW) {
+					score -= 30
+				}
+			}
+			if strings.Contains(lowerTitle, "full episode") || strings.Contains(lowerTitle, "podcast") {
+				score += 10
+			}
 		}
 
 		if strings.HasSuffix(lowerChannel, "- topic") {
@@ -622,6 +666,20 @@ func selectBestSearchEntry(entries []ytdlpEntry, query string) ytdlpEntry {
 		}
 	}
 	return entries[bestIdx]
+}
+
+func wantsLongQuery(lowerQuery string) bool {
+	return containsAnySubstr(lowerQuery, []string{
+		"合集", "串烧", "完整专辑", "全集", "故事", "相声", "评书", "播客", "有声书", "小说",
+		"小时", "hour", "mix", "medley", "podcast", "audiobook", "full album", "playlist", "白噪音", "助眠",
+		"episode", "interview", "lecture", "ted", "bbc", "npr", "english", "英语", "英文", "听力", "精听", "电台", "访谈", "脱口秀", "完整版", "full ",
+	})
+}
+
+func isPodcastQuery(lowerQuery string) bool {
+	return containsAnySubstr(lowerQuery, []string{
+		"播客", "podcast", "episode", "interview", "bbc", "npr", "ted", "听力", "精听", "访谈", "有声书", "audiobook",
+	})
 }
 
 func containsAnySubstr(s string, subs []string) bool {

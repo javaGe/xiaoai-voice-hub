@@ -51,6 +51,8 @@ type LiveHub struct {
 	maxClients  int
 	draft       LiveDraft
 	lastDraftAt time.Time
+	media       json.RawMessage
+	mediaGetter func() json.RawMessage
 }
 
 func NewLiveHub(maxClients int) *LiveHub {
@@ -136,6 +138,45 @@ func (h *LiveHub) broadcast(event string, payload any) {
 
 func (h *LiveHub) PublishState(st RuntimeState) {
 	h.broadcast("state", st)
+}
+
+func (h *LiveHub) PublishMedia(raw json.RawMessage) {
+	if h == nil || len(raw) == 0 {
+		return
+	}
+	sanitized := json.RawMessage(SanitizeLiveSecret(string(raw)))
+	h.mu.Lock()
+	h.media = append(json.RawMessage(nil), sanitized...)
+	h.mu.Unlock()
+	h.broadcast("media", sanitized)
+}
+
+func (h *LiveHub) CurrentMedia() json.RawMessage {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	getter := h.mediaGetter
+	cached := append(json.RawMessage(nil), h.media...)
+	h.mu.Unlock()
+	if getter != nil {
+		if fresh := getter(); len(fresh) > 0 {
+			return json.RawMessage(SanitizeLiveSecret(string(fresh)))
+		}
+	}
+	if len(cached) == 0 {
+		return nil
+	}
+	return cached
+}
+
+func (h *LiveHub) SetMediaProvider(fn func() json.RawMessage) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.mediaGetter = fn
+	h.mu.Unlock()
 }
 
 func (h *LiveHub) PublishRecord(rec Record) {
@@ -286,15 +327,21 @@ func NewLiveStreamHandler(token string, hub *LiveHub, store *Store) http.Handler
 		w.WriteHeader(http.StatusOK)
 
 		st, recent := store.SnapshotForLive()
+			initMedia := hub.CurrentMedia()
+			if len(initMedia) == 0 {
+				initMedia = st.Media
+			}
 		initPayload := struct {
-			TS            int64        `json:"ts"`
-			State         RuntimeState `json:"state"`
-			Draft         LiveDraft    `json:"draft"`
-			RecentRecords []Record     `json:"recent_records"`
+				TS            int64           `json:"ts"`
+				State         RuntimeState    `json:"state"`
+				Draft         LiveDraft       `json:"draft"`
+				Media         json.RawMessage `json:"media,omitempty"`
+				RecentRecords []Record        `json:"recent_records"`
 		}{
 			TS:            time.Now().Unix(),
 			State:         st,
 			Draft:         hub.CurrentDraft(),
+				Media:         initMedia,
 			RecentRecords: recent,
 		}
 		if encoded, err := json.Marshal(initPayload); err == nil {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -724,5 +725,283 @@ func TestRollingCacheCleanupOnStartup(t *testing.T) {
 	cClean.CleanupOnStartup()
 	if _, err := os.Stat(oldMP3); !os.IsNotExist(err) {
 		t.Fatalf("expected stale mp3 to be cleaned on startup when deleteAfterPlay=true")
+	}
+}
+
+func makeSyntheticCBR128MP3(numFrames int) []byte {
+	// ID3v2.3 header (10 bytes + 22 bytes padding = 32 bytes)
+	id3 := make([]byte, 32)
+	copy(id3[:3], "ID3")
+	id3[3] = 3
+	id3[9] = 22
+
+	// MPEG-1 Layer III, 128 kbps (idx=9), 44100 Hz (idx=0), padding=0 -> frameLen = 144000*128/44100 = 417 bytes
+	const frameLen = 417
+	buf := make([]byte, 0, len(id3)+numFrames*frameLen)
+	buf = append(buf, id3...)
+	frame := make([]byte, frameLen)
+	frame[0] = 0xFF
+	frame[1] = 0xFB
+	frame[2] = 0x90
+	frame[3] = 0x00
+	for i := 0; i < numFrames; i++ {
+		frame[4] = byte(i & 0xFF)
+		buf = append(buf, frame...)
+	}
+	return buf
+}
+
+func TestMP3SeekFrameAlignedAndSignedStartStream(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+	cfg.StreamSecret = "seek-secret"
+
+	mgr := NewManager(cfg, &fakeSpeakerBridge{})
+	defer mgr.Close()
+
+	mp3Bytes := makeSyntheticCBR128MP3(400) // ~10.4s worth of frames, ~166KB
+	mp3Path := filepath.Join(dir, "sample.mp3")
+	if err := os.WriteFile(mp3Path, mp3Bytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := os.Open(mp3Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset := findMP3SeekOffset(file, int64(len(mp3Bytes)), 100, 50)
+	file.Close()
+	if offset <= 32 || offset >= int64(len(mp3Bytes)) {
+		t.Fatalf("expected midpoint frame-aligned offset, got %d (total=%d)", offset, len(mp3Bytes))
+	}
+	if mp3Bytes[offset] != 0xFF || mp3Bytes[offset+1] != 0xFB {
+		t.Fatalf("expected offset %d to land on MPEG sync header, got %x %x", offset, mp3Bytes[offset], mp3Bytes[offset+1])
+	}
+
+	tr := &Track{
+		ID:          "track_seek_1",
+		Title:       "测试续播",
+		LocalPath:   mp3Path,
+		DurationSec: 100,
+	}
+	signedURL, err := mgr.StreamURLForTrackAt(tr, 50)
+	if err != nil {
+		t.Fatalf("StreamURLForTrackAt: %v", err)
+	}
+	if !strings.Contains(signedURL, "start=50") {
+		t.Fatalf("expected start=50 in signed url, got %s", signedURL)
+	}
+
+	ts := httptest.NewServer(mgr.StreamHandler())
+	defer ts.Close()
+
+	reqPath := strings.TrimPrefix(signedURL, cfg.PublicBaseURL)
+	resp, err := http.Get(ts.URL + reqPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for signed start stream, got %d", resp.StatusCode)
+	}
+	if int64(len(body)) != int64(len(mp3Bytes))-offset {
+		t.Fatalf("expected sliced body len %d, got %d", int64(len(mp3Bytes))-offset, len(body))
+	}
+	if body[0] != 0xFF || body[1] != 0xFB {
+		t.Fatalf("expected sliced stream to start on MP3 frame sync")
+	}
+
+	// Tampering with start= must fail HMAC verification with 403
+	tampered := strings.Replace(reqPath, "start=50", "start=10", 1)
+	badResp, err := http.Get(ts.URL + tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for tampered start offset, got %d", badResp.StatusCode)
+	}
+}
+
+func TestManagerDialogSleepRestoresIdleStreamFromElapsedOffset(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+	cfg.DuckOnWake = true
+
+	// Simulate OH2P mediaplayer dropping to status=0 (idle) after wake-up
+	bridge := &fakeSpeakerBridge{statusOut: `{"info":"{\"status\":0,\"volume\":30}"}`}
+	cache := NewRollingCache(dir, 64, true)
+	prov := &fakeProvider{cache: cache}
+	mgr := NewManager(cfg, bridge, prov)
+	mgr.cache = cache
+	mgr.restoreCheckDelay = 10 * time.Millisecond
+
+	fakeNow := time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC)
+	var timeMu sync.Mutex
+	mgr.nowFunc = func() time.Time {
+		timeMu.Lock()
+		defer timeMu.Unlock()
+		return fakeNow
+	}
+	advanceClock := func(d time.Duration) {
+		timeMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		timeMu.Unlock()
+	}
+	defer mgr.Close()
+
+	if _, err := mgr.Play(context.Background(), PlayRequest{Query: "好久不见"}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+
+	// 100s into the 180s song, user wakes up speaker and adjusts volume
+	advanceClock(100 * time.Second)
+	mgr.OnVoiceWakeUp()
+	advanceClock(5 * time.Second)
+	if _, _, handled := mgr.HandleVoiceControl(context.Background(), "把音量调到30%"); !handled {
+		t.Fatalf("expected volume command handled")
+	}
+	advanceClock(5 * time.Second)
+	mgr.OnDialogSleep()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if bridge.countMatching("start=100") > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := bridge.countMatching("start=100"); got != 1 {
+		t.Fatalf("expected automatic PlayURL replay from start=100 when OH2P reports idle after duck, got %d (commands=%v)", got, bridge.commands)
+	}
+}
+
+func TestManagerDialogSleepFallbackToMPHelperPlayWhenPaused(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+	cfg.DuckOnWake = true
+
+	// Simulate OH2P remaining paused (status=2) after player_wakeup stop
+	bridge := &fakeSpeakerBridge{statusOut: `{"info":"{\"status\":2}"}`}
+	cache := NewRollingCache(dir, 64, true)
+	prov := &fakeProvider{cache: cache}
+	mgr := NewManager(cfg, bridge, prov)
+	mgr.cache = cache
+	mgr.restoreCheckDelay = 10 * time.Millisecond
+	defer mgr.Close()
+
+	if _, err := mgr.Play(context.Background(), PlayRequest{Query: "稻香"}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	mgr.OnVoiceWakeUp()
+	mgr.OnDialogSleep()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if bridge.countMatching("mphelper play") > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := bridge.countMatching("mphelper play"); got == 0 {
+		t.Fatalf("expected mphelper play fallback when speaker stays paused after duck stop")
+	}
+}
+
+func TestManagerStatusQueueHistoryElapsedAndChangeHook(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default().Media
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://voice.example.com"
+	cfg.CacheDir = dir
+	cfg.AutoRadio = false
+
+	bridge := &fakeSpeakerBridge{}
+	cache := NewRollingCache(dir, 64, false)
+	prov := &fakeProvider{cache: cache}
+	mgr := NewManager(cfg, bridge, prov)
+	mgr.cache = cache
+	defer mgr.Close()
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	mgr.nowFunc = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var changes atomic.Int32
+	mgr.SetOnStatusChange(func(_ StatusSnapshot) {
+		changes.Add(1)
+	})
+
+	if _, err := mgr.Play(context.Background(), PlayRequest{
+		Query:      "晴天",
+		SeedTracks: []string{"七里香", "稻香"},
+	}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	if _, err := mgr.Play(context.Background(), PlayRequest{
+		Query: "夜曲",
+		Mode:  "enqueue",
+	}); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	advance(42 * time.Second)
+	st := mgr.Status()
+	if st.ElapsedSec != 42 {
+		t.Fatalf("expected elapsed_sec=42, got %d", st.ElapsedSec)
+	}
+	if len(st.Queue) != 3 {
+		t.Fatalf("expected 3 structured queue items, got %d (%+v)", len(st.Queue), st.Queue)
+	}
+	if st.Queue[0].Kind != "user" || st.Queue[0].Query != "夜曲" {
+		t.Fatalf("expected user queue item first, got %+v", st.Queue[0])
+	}
+	if st.Queue[1].Kind != "auto" || st.Queue[1].Query != "七里香" {
+		t.Fatalf("expected auto queue item second, got %+v", st.Queue[1])
+	}
+	if len(st.History) != 1 || st.History[0].Query != "晴天" {
+		t.Fatalf("expected history with current track, got %+v", st.History)
+	}
+
+	if _, err := mgr.Pause(context.Background()); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	advance(30 * time.Second)
+	if pausedSt := mgr.Status(); pausedSt.ElapsedSec != 42 {
+		t.Fatalf("expected paused elapsed_sec frozen at 42, got %d", pausedSt.ElapsedSec)
+	}
+	if changes.Load() == 0 {
+		t.Fatalf("expected status change callback to fire")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		cur := mgr.Status()
+		if len(cur.Queue) >= 2 && cur.Queue[0].Prefetched && !cur.Queue[0].Prefetching && !cur.Queue[1].Prefetching {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if finalSt := mgr.Status(); len(finalSt.Queue) == 0 || !finalSt.Queue[0].Prefetched {
+		t.Fatalf("expected first queue item prefetched, got %+v", finalSt.Queue)
 	}
 }

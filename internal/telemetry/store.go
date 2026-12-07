@@ -60,6 +60,7 @@ type RuntimeState struct {
 	MicChunks               uint64 `json:"mic_chunks"`
 	MicSentChunks           uint64 `json:"mic_sent_chunks"`
 	MicDroppedChunks        uint64 `json:"mic_dropped_chunks"`
+	Media                   json.RawMessage `json:"media,omitempty"`
 }
 
 type Record struct {
@@ -436,6 +437,20 @@ func (s *Store) UpdateMicCounters(chunks, sent, dropped uint64) {
 	s.mu.Unlock()
 }
 
+func (s *Store) SetMediaSnapshot(raw json.RawMessage) {
+	if s == nil {
+		return
+	}
+	var copied json.RawMessage
+	if len(raw) > 0 {
+		copied = append(json.RawMessage(nil), raw...)
+	}
+	s.mu.Lock()
+	s.state.Media = copied
+	s.persistStateFileLocked()
+	s.mu.Unlock()
+}
+
 func (s *Store) Snapshot() RuntimeState {
 	if s == nil {
 		return RuntimeState{}
@@ -456,6 +471,10 @@ func (s *Store) writeStateLocked() {
 	if s.liveHub != nil {
 		s.liveHub.PublishState(s.state)
 	}
+	s.persistStateFileLocked()
+}
+
+func (s *Store) persistStateFileLocked() {
 	if !s.enabled {
 		return
 	}

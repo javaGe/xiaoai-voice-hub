@@ -28,6 +28,48 @@ func TestSelectBestSearchEntry(t *testing.T) {
 	if chosenStory.ID != "long0000002" {
 		t.Fatalf("expected long compilation when requested, got %+v", chosenStory)
 	}
+
+	// Podcast queries should prefer full episodes over short clips/highlights.
+	podcastEntries := []ytdlpEntry{
+		{ID: "clip0000001", Title: "Lex Fridman Podcast Clip: AI Future Highlight", Channel: "Lex Clips", Duration: 95},
+		{ID: "short000002", Title: "Lex Fridman #shorts", Channel: "Random Shorts", Duration: 40},
+		{ID: "full0000003", Title: "Lex Fridman Podcast #450 - Full Episode", Channel: "Lex Fridman", Duration: 7200},
+	}
+	chosenPodcast := selectBestSearchEntry(podcastEntries, "Lex Fridman podcast full episode")
+	if chosenPodcast.ID != "full0000003" {
+		t.Fatalf("expected full podcast episode, got %+v", chosenPodcast)
+	}
+
+	bbcEntries := []ytdlpEntry{
+		{ID: "bbcclip0001", Title: "BBC 6 Minute English Preview Clip", Channel: "Random", Duration: 70},
+		{ID: "bbcfull0002", Title: "AI in Everyday Life - 6 Minute English", Channel: "BBC Learning English", Duration: 375},
+	}
+	chosenBBC := selectBestSearchEntry(bbcEntries, "BBC 6 Minute English podcast")
+	if chosenBBC.ID != "bbcfull0002" {
+		t.Fatalf("expected full BBC 6 Minute English episode, got %+v", chosenBBC)
+	}
+}
+
+func TestEncodeProfileForDuration(t *testing.T) {
+	ch, br, longSpeech := encodeProfileForDuration(128, 240)
+	if ch != 2 || br != 128 || longSpeech {
+		t.Fatalf("expected stereo 128k for 4m track, got ch=%d br=%d long=%v", ch, br, longSpeech)
+	}
+
+	ch, br, longSpeech = encodeProfileForDuration(128, 900)
+	if ch != 2 || br != 128 || longSpeech {
+		t.Fatalf("expected stereo 128k at 15m boundary, got ch=%d br=%d long=%v", ch, br, longSpeech)
+	}
+
+	ch, br, longSpeech = encodeProfileForDuration(128, 3600)
+	if ch != 1 || br != 64 || !longSpeech {
+		t.Fatalf("expected mono 64k for 60m podcast, got ch=%d br=%d long=%v", ch, br, longSpeech)
+	}
+
+	ch, br, longSpeech = encodeProfileForDuration(48, 3600)
+	if ch != 1 || br != 48 || !longSpeech {
+		t.Fatalf("expected mono 48k when base bitrate < 64k, got ch=%d br=%d long=%v", ch, br, longSpeech)
+	}
 }
 
 func TestParseIntegratedLUFSAndGainClamp(t *testing.T) {

@@ -125,6 +125,12 @@ func TestLiveStreamEventsRedactionAndMaxClients(t *testing.T) {
 		t.Fatalf("expected cleared draft event, got ev=%q data=%s", ev, data)
 	}
 
+	hub.PublishMedia(json.RawMessage(`{"state":"playing","volume":50,"current":{"title":"晴天"}}`))
+	ev, data = readEvent()
+	if ev != "media" || !strings.Contains(data, `"title":"晴天"`) {
+		t.Fatalf("expected media event, got ev=%q data=%s", ev, data)
+	}
+
 	cancel()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {

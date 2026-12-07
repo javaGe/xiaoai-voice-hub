@@ -470,9 +470,6 @@ func (c *Coordinator) EnterSleep(reason string) {
 	if !wasActive {
 		return
 	}
-	if c.media != nil {
-		c.media.OnDialogSleep()
-	}
 	c.telemetry.OnSleep(reason)
 	log.Printf("💤 结束对话并进入休眠（%s），下次请喊「小爱同学」唤醒", reason)
 
@@ -480,6 +477,9 @@ func (c *Coordinator) EnterSleep(reason string) {
 		if err := c.speaker.ReArmRecordingForSleep(); err != nil {
 			log.Printf("⚠️ 休眠复位 usock 录音失败: %v", err)
 		}
+	}
+	if c.media != nil {
+		c.media.OnDialogSleep()
 	}
 }
 

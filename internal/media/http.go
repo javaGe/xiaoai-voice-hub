@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -33,18 +34,32 @@ func (m *Manager) StreamHandler() http.Handler {
 		trackID := strings.TrimSuffix(name, filepath.Ext(name))
 		expStr := r.URL.Query().Get("exp")
 		sig := r.URL.Query().Get("sig")
+			startStr := strings.TrimSpace(r.URL.Query().Get("start"))
+			startSec := 0
+			signKey := trackID
+			if startStr != "" {
+				parsedStart, err := strconv.Atoi(startStr)
+				if err != nil || parsedStart < 0 {
+					http.Error(w, "invalid start offset", http.StatusBadRequest)
+					return
+				}
+				startSec = parsedStart
+				if startSec > 0 {
+					signKey = streamSignKey(trackID, startSec)
+				}
+			}
 		expUnix, err := strconv.ParseInt(expStr, 10, 64)
-		if err != nil || !m.signer.Verify(trackID, sig, expUnix, m.nowFunc()) {
+			if err != nil || !m.signer.Verify(signKey, sig, expUnix, m.nowFunc()) {
 			http.Error(w, "invalid or expired media signature", http.StatusForbidden)
 			return
 		}
 
-		filePath, ok := m.LookupTrackFile(trackID)
-		if !ok || filePath == "" {
+			meta, ok := m.lookupTrackMeta(trackID)
+			if !ok || meta.Path == "" {
 			http.NotFound(w, r)
 			return
 		}
-		file, err := os.Open(filePath)
+			file, err := os.Open(meta.Path)
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -57,9 +72,16 @@ func (m *Manager) StreamHandler() http.Handler {
 			return
 		}
 
-		w.Header().Set("Content-Type", contentTypeForExt(filepath.Ext(filePath)))
+			var content io.ReadSeeker = file
+			if startSec > 0 && strings.EqualFold(filepath.Ext(meta.Path), ".mp3") {
+				if offset := findMP3SeekOffset(file, info.Size(), meta.DurationSec, startSec); offset > 0 && offset < info.Size() {
+					content = io.NewSectionReader(file, offset, info.Size()-offset)
+				}
+			}
+
+			w.Header().Set("Content-Type", contentTypeForExt(filepath.Ext(meta.Path)))
 		w.Header().Set("Cache-Control", "private, max-age=300")
-		http.ServeContent(w, r, filepath.Base(filePath), info.ModTime(), file)
+			http.ServeContent(w, r, filepath.Base(meta.Path), info.ModTime(), content)
 	})
 }
 

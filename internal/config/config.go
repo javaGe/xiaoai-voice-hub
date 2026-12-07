@@ -372,13 +372,13 @@ func Default() *Config {
 			Enabled:           false,
 			ControlAddr:       "127.0.0.1:4398",
 			CacheDir:          "./data/media_cache",
-			CacheMaxMB:        64,
+				CacheMaxMB:        256,
 			DeleteAfterPlay:   true,
-			MaxFileMB:         30,
+				MaxFileMB:         150,
 			BitrateKbps:       128,
 			NormalizeLoudness: true,
 			TargetLUFS:        -14.0,
-			URLTTLSec:         7200,
+				URLTTLSec:         14400,
 			AutoRadio:         true,
 			DuckOnWake:        true,
 			DefaultVolStep:    10,
@@ -664,10 +664,10 @@ func (c *Config) normalizeMedia(lookup func(string) (string, bool)) error {
 		m.CacheDir = "./data/media_cache"
 	}
 	if m.CacheMaxMB < 0 {
-		m.CacheMaxMB = 64
+		m.CacheMaxMB = 256
 	}
 	if m.MaxFileMB <= 0 {
-		m.MaxFileMB = 30
+		m.MaxFileMB = 150
 	}
 	if m.BitrateKbps <= 0 {
 		m.BitrateKbps = 128
@@ -682,7 +682,7 @@ func (c *Config) normalizeMedia(lookup func(string) (string, bool)) error {
 		m.TargetLUFS = -6.0
 	}
 	if m.URLTTLSec <= 0 {
-		m.URLTTLSec = 7200
+		m.URLTTLSec = 14400
 	}
 	if m.DefaultVolStep <= 0 {
 		if c.Skills.Builtin.SpeakerMedia.DefaultVolumeStep > 0 {

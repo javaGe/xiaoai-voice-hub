@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"log"
 	"os"
@@ -168,10 +169,28 @@ func main() {
 	})
 
 	var mediaMgr *media.Manager
+	var publishMedia func(media.StatusSnapshot)
 	if cfg.Media.Enabled {
 		mediaMgr = media.NewManager(cfg.Media, gwServer)
 		defer mediaMgr.Close()
 		mediaMgr.SetDialogActiveProvider(coordinator.IsDialogActive)
+		publishMedia = func(snap media.StatusSnapshot) {
+			raw, err := json.Marshal(snap)
+			if err != nil {
+				return
+			}
+			telStore.SetMediaSnapshot(raw)
+			liveHub.PublishMedia(raw)
+		}
+		mediaMgr.SetOnStatusChange(publishMedia)
+		liveHub.SetMediaProvider(func() json.RawMessage {
+			raw, err := json.Marshal(mediaMgr.Status())
+			if err != nil {
+				return nil
+			}
+			return raw
+		})
+		publishMedia(mediaMgr.Status())
 		coordinator.SetMediaController(mediaMgr)
 		gwServer.RegisterRoute(media.StreamPathPrefix, mediaMgr.StreamHandler())
 		if cfg.Skills.Builtin.SpeakerMedia.Enabled {
@@ -239,6 +258,11 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if mediaMgr != nil && publishMedia != nil {
+					if raw, err := json.Marshal(mediaMgr.Status()); err == nil {
+						telStore.SetMediaSnapshot(raw)
+					}
+				}
 				telStore.UpdateMicCounters(
 					coordinator.RecChunks.Load(),
 					coordinator.SentAudioChunks.Load(),
